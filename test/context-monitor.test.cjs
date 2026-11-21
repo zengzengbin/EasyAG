@@ -119,6 +119,62 @@ test('metadata pagination is complete, bounded and conversation-specific; no ste
   await assert.rejects(client.metadata(id), /分页/);
 });
 
+test('incremental sampling pages only the metadata-only RPC and never touches the full trajectory', async () => {
+  const client = new LanguageService();
+  const calls = [];
+  const entry = mark => ({ executionId: mark, chatModel: { modelDisplayName: 'Example',
+    usage: { messageId: mark, outputTokens: '100' }, streamingDuration: '2s',
+    chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 10, maxContextTokens: 100 } } } });
+  client.call = async (method, body) => {
+    calls.push([method, body.generatorMetadataOffset]);
+    if (method !== 'GetCascadeTrajectoryGeneratorMetadata') throw new Error(`增量路径不应调用 ${method}`);
+    const all = ['a', 'b', 'c', 'd', 'e'].map(entry);
+    const entries = all.slice(body.generatorMetadataOffset);
+    // 越界 offset 在真机上返回空对象体（无键），不是空数组。
+    return entries.length ? { generatorMetadata: entries } : {};
+  };
+  const window = { total: 3, tailStart: 0, tailIds: ['a', 'b', 'c'] };
+  const items = await client.metadata(id, undefined, window);
+  assert.equal(items.length, 5, 'anchor page plus the confirmed continuation');
+  assert.deepEqual(calls, [['GetCascadeTrajectoryGeneratorMetadata', 0], ['GetCascadeTrajectoryGeneratorMetadata', 5]],
+    'second empty page proves the end before the window is trusted');
+  assert.equal(window.total, 5);
+  assert.equal(window.tailStart, 0);
+  assert.deepEqual(window.tailIds, ['a', 'b', 'c', 'd', 'e'], 'short trajectories anchor their whole tail');
+  assert.equal((await client.metadata(id, undefined, window)).length, 5, 'steady state stays incremental');
+});
+
+test('incremental sampling falls back to the full rebuild on any window surprise', async () => {
+  const entry = mark => ({ executionId: mark });
+  const full = async (method, body) => method === 'GetCascadeTrajectory'
+    ? { trajectory: { cascadeId: id, generatorMetadata: [entry('x')] }, numTotalGeneratorMetadata: 1 }
+    : { generatorMetadata: [] };
+  const scenarios = {
+    reset: { total: 3, tailStart: 0, tailIds: ['a', 'b', 'c'] },      // server replies with unrelated ids
+    shrink: { total: 3, tailStart: 0, tailIds: ['a', 'b', 'c'] },     // fewer entries than the anchor expects
+    runaway: { total: 3, tailStart: 0, tailIds: ['a', 'b', 'c'] }     // full pages never exhaust within TAIL_PAGES
+  };
+  for (const [name, window] of Object.entries(scenarios)) {
+    const client = new LanguageService();
+    client.call = async (method, body) => {
+      const response = await full(method, body);
+      if (name === 'reset' && method !== 'GetCascadeTrajectory') return { generatorMetadata: [entry('q1'), entry('q2'), entry('q3'), entry('q4')] };
+      if (name === 'shrink' && method !== 'GetCascadeTrajectory') return { generatorMetadata: [entry('x')] };
+      if (name === 'runaway' && method !== 'GetCascadeTrajectory') {
+        const start = body.generatorMetadataOffset;
+        const marks = start === 0 ? ['a', 'b', 'c', ...Array.from({ length: 67 }, (_, i) => `n${i}`)]
+          : Array.from({ length: 70 }, (_, i) => `m${start}-${i}`);
+        return { generatorMetadata: marks.map(entry) };
+      }
+      return response;
+    };
+    const items = await client.metadata(id, undefined, window);
+    assert.equal(items.length, 1, `${name}: full rebuild result`);
+    assert.equal(window.total, 1);
+    assert.deepEqual(window.tailIds, ['x']);
+  }
+});
+
 function mockClient() {
   const server = { pid: 9, port: 4001, csrf: 'secret' };
   return { discover: async () => server, call: async () => ({ userStatus: { email: 'account@example.test' } }),
@@ -147,6 +203,29 @@ test('account switches, backend restarts, missing identity and reset reject old 
     assert.equal(result.state, 'unavailable', change);
     assert.equal(result.context, null);
   }
+});
+
+test('monitor keeps per-conversation anchors and drops them on reset and failures', async () => {
+  const client = mockClient();
+  const windows = [];
+  client.metadata = async (conversationId, signal, window) => {
+    windows.push(window);
+    window.total = 1; window.tailStart = 0; window.tailIds = ['e1'];
+    return [chat()];
+  };
+  const monitor = new ContextMonitor(client);
+  await monitor.sample(id);
+  await monitor.sample(id);
+  assert.equal(windows.length, 2);
+  assert.equal(windows[0], windows[1], 'the same conversation reuses its anchor object');
+  monitor.reset();
+  assert.equal(monitor.windows.size, 0);
+  const failing = mockClient();
+  const monitor2 = new ContextMonitor(failing);
+  failing.metadata = async (conversationId, signal, window) => { window.total = 7; throw new Error('scope changed'); };
+  const result = await monitor2.sample(id);
+  assert.equal(result.state, 'unavailable');
+  assert.equal(monitor2.windows.size, 0, 'a failed sample never leaves a trusted anchor behind');
 });
 
 test('context monitoring remains optional and can be toggled while running', () => {

@@ -127,6 +127,7 @@ class ContextMonitor {
     this.client = client;
     this.generation = 0;
     this.pending = new Map();
+    this.windows = new Map();
   }
 
   sample(id) {
@@ -147,7 +148,15 @@ class ContextMonitor {
       const server = await this.client.discover();
       const firstStatus = await this.client.call('GetUserStatus', {}, signal);
       const identity = accountScope(firstStatus);
-      const metadata = await this.client.metadata(id, signal);
+      // Per-conversation anchor for incremental metadata sampling. Any scope
+      // failure drops it so a stale anchor can never be trusted.
+      let window = this.windows.get(id);
+      if (!window) {
+        if (this.windows.size >= 64) this.windows.clear(); // Long sessions never accumulate anchors.
+        window = {};
+        this.windows.set(id, window);
+      }
+      const metadata = await this.client.metadata(id, signal, window);
       const result = summarizeMetadata(metadata, extractModelMap(firstStatus));
       const currentIdentity = accountScope(await this.client.call('GetUserStatus', {}, signal));
       const currentServer = await this.client.discover();
@@ -156,6 +165,7 @@ class ContextMonitor {
       return { conversationId: id, state: 'live', sampledAt: Date.now(), ...result };
     } catch {
       // No raw backend error, command line, credentials or message text crosses the bridge.
+      this.windows.delete(id);
       return { conversationId: id, state: 'unavailable', context: null, speed: null };
     }
   }
@@ -163,6 +173,7 @@ class ContextMonitor {
   reset() {
     this.generation++;
     this.pending.clear();
+    this.windows.clear();
     this.client.reset();
   }
 }

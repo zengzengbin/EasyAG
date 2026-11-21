@@ -15,6 +15,47 @@ function sessionCsrfToken(value) {
   return /^[A-Za-z0-9_.-]{16,200}$/.test(token) ? token : null;
 }
 
+// Tail-window constants for incremental sampling. summarizeMetadata only
+// consumes the newest context estimate plus the nearest completed-request
+// speed, so the last few entries carry everything; in-flight requests never
+// stack up eight deep in a real cascade.
+const TAIL_WINDOW = 8;
+const TAIL_PAGES = 4;
+const TAIL_LIMIT = 256;
+
+// A sampling window is usable only with a proven shape: positive total and a
+// bounded executionId anchor (with its absolute trajectory position) from a
+// previous successful sample.
+function isTailWindow(window) {
+  if (!window || typeof window !== 'object') return false;
+  if (!Number.isSafeInteger(window.total) || window.total <= 0) return false;
+  if (!Number.isSafeInteger(window.tailStart) || window.tailStart < 0 || window.tailStart >= window.total) return false;
+  return Array.isArray(window.tailIds) && window.tailIds.length > 0 && window.tailIds.length <= TAIL_WINDOW;
+}
+
+// The entries covering the cached tail positions must reproduce them exactly;
+// otherwise the conversation was reset, rebuilt or shrunk and only a full
+// rebuild helps.
+function sameTail(entries, window, offset) {
+  if (!Array.isArray(entries)) return false;
+  for (let index = 0; index < window.tailIds.length; index++) {
+    const at = window.tailStart + index - offset;
+    if (at < 0 || at >= entries.length) return false;
+    if ((entries[at]?.executionId ?? null) !== window.tailIds[index]) return false;
+  }
+  return true;
+}
+
+// window.total tracks the verified end offset: items.length on the full path
+// (items always equal the trajectory total there), anchor + items.length on
+// the tail path (an empty page proved the end).
+function updateWindow(window, items, total) {
+  if (!window || typeof window !== 'object' || !Array.isArray(items) || !items.length) return;
+  window.total = total;
+  window.tailIds = items.slice(-TAIL_WINDOW).map(item => item?.executionId ?? null);
+  window.tailStart = Math.max(0, total - window.tailIds.length);
+}
+
 async function readLogTail(file) {
   const handle = await fs.open(file, 'r');
   try {
@@ -145,8 +186,46 @@ class LanguageService {
     });
   }
 
-  async metadata(id, signal) {
+  // Incremental sampling: GetCascadeTrajectory ships the whole trajectory
+  // (verified ~1MB on a 14-step conversation — steps dwarf the metadata), so
+  // steady-state refreshes only page the metadata-only RPC from a cached
+  // anchor. Correctness contract: the tail window is trusted only when the
+  // cached executionIds match exactly and a following empty page proves the
+  // end was reached; any surprise falls back to the full rebuild below.
+  async metadata(id, signal, window) {
     if (!GUID.test(id)) throw new Error('无效的对话 ID');
+    if (isTailWindow(window)) {
+      const tail = await this.tailWindow(id, window, signal);
+      if (tail) return tail;
+    }
+    const items = await this.fullTrajectory(id, signal);
+    if (window && typeof window === 'object') updateWindow(window, items, items.length);
+    return items;
+  }
+
+  async tailWindow(id, window, signal) {
+    const anchor = Math.max(0, window.total - TAIL_WINDOW);
+    const items = [];
+    let offset = anchor;
+    let complete = false;
+    for (let page = 0; page < TAIL_PAGES && !complete; page++) {
+      const response = await this.call('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: id, generatorMetadataOffset: offset }, signal);
+      const entries = response.generatorMetadata ?? response.generatorMetadatas;
+      // The end-of-trajectory probe comes back as an empty body ({}), not an
+      // empty array — both mean the offset is past the last entry. Page 0 has
+      // already verified continuity, so this is the trusted end proof.
+      if (!Array.isArray(entries) || !entries.length) { complete = true; break; }
+      if (page === 0 && !sameTail(entries, window, offset)) return null;
+      items.push(...entries);
+      offset += entries.length;
+      if (items.length > TAIL_LIMIT) return null; // Runaway growth: rebuild.
+    }
+    if (!complete || !items.length) return null;
+    updateWindow(window, items, anchor + items.length);
+    return items;
+  }
+
+  async fullTrajectory(id, signal) {
     let first = await this.call('GetCascadeTrajectory', { cascadeId: id, trajectoryVerbosity: 2 }, signal);
     if (first.trajectory?.cascadeId?.toLowerCase() !== id.toLowerCase()) throw new Error('对话统计不匹配');
     const items = first.trajectory.generatorMetadata || [];
