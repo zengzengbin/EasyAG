@@ -56,6 +56,35 @@ test('discovery requires exactly one current-user backend and a PID-owned HTTP p
   assert.deepEqual([...parseLsof('p9\nn[::1]:4001\n').get(9)], [4001]);
 });
 
+test('AG 2.34-style backends resolve the HTTP port and page session token without command-line csrf', () => {
+  // 2.34 logs an extra HTTPS(gRPC) listener and passes no --csrf_token; the hub
+  // page reports the token instead. The HTTP-only port regex must skip the
+  // HTTPS line, and the page token must back up discovery and RPC headers.
+  const rows = [{ pid: 9, command: 'language_server.exe --standalone --https_server_port 0', ports: new Set([4001]) }];
+  const log = 'Language server listening on random port at 48350 for HTTPS (gRPC)\nLanguage server listening on random port at 4001 for HTTP\n';
+  assert.deepEqual(serverFromDiscovery(log, rows, 'page-session-token'), { pid: 9, port: 4001, csrf: 'page-session-token' });
+  assert.throws(() => serverFromDiscovery(log, rows), /暂不可用/);
+  assert.throws(() => serverFromDiscovery('Language server listening on random port at 48350 for HTTPS (gRPC)\n', rows, 'page-session-token'), /暂不可用/);
+});
+
+test('discovery falls back to probing PID-owned ports with the page session token when the log rotated', async t => {
+  const calls = [];
+  const server = http.createServer((request, response) => {
+    calls.push({ url: request.url, token: request.headers['x-codeium-csrf-token'] });
+    response.end(JSON.stringify({ userStatus: { email: 'account@example.test' } }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const client = new LanguageService({ profile: 'unused', getCsrf: () => 'page-session-token',
+    processes: async () => [{ pid: 9, command: 'language_server.exe --standalone', ports: new Set([server.address().port]) }],
+    readLog: async () => '' });
+  const discovered = await client.discover();
+  assert.equal(discovered.port, server.address().port);
+  assert.equal(discovered.csrf, 'page-session-token');
+  assert.equal(calls[0].token, 'page-session-token');
+  assert.equal((await client.call('GetUserStatus')).userStatus.email, 'account@example.test');
+});
+
 test('read-only RPC uses loopback credentials in headers and bounds allowed methods', async t => {
   const calls = [];
   const server = http.createServer((request, response) => {
@@ -147,6 +176,27 @@ test('CDP statistics reject remote origins, wrong conversations, iframe contexts
   await new Promise(done => setImmediate(done));
   connection.injectGeneration++; resolve({ conversationId: id }); await pending;
   assert.equal(outputs.length, 1);
+});
+
+test('CDP metrics capture the hub-page session token and clear it on stop', async () => {
+  let reads = 0;
+  const hub = new CdpHub({ source: () => '', onMetrics: async () => { reads++; return { conversationId: id, state: 'live' }; } });
+  hub.running = true;
+  const href = `http://127.0.0.1:4000/c/${id}`;
+  let pageCsrf = '0123456789abcdef0123456789abcdef0123';
+  const connection = { url: 'ws://127.0.0.1:9333/page', pageUrl: href, contexts: new Set([7]), injectGeneration: 1,
+    command: async (_, params) => params.expression.startsWith('({ href:') ? { result: { value: { href, conversationId: id, csrf: pageCsrf } } } : {} };
+  await hub.metrics(connection, 7, { conversationId: id, requestId: '1' });
+  assert.equal(hub.sessionCsrf, '0123456789abcdef0123456789abcdef0123');
+  assert.equal(reads, 1);
+  // Hostile or missing page values must never become header material.
+  for (const value of ['', 'short', 'bad token\ninjection', undefined]) {
+    connection.metricsAt = 0; pageCsrf = value;
+    await hub.metrics(connection, 7, { conversationId: id, requestId: '2' });
+    assert.equal(hub.sessionCsrf, '0123456789abcdef0123456789abcdef0123');
+  }
+  await hub.stop();
+  assert.equal(hub.sessionCsrf, null);
 });
 
 test('endpoint model extracts Protobuf 1.19 responseModel separately from UI display label and rejects unsafe values', () => {

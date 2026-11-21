@@ -5,6 +5,16 @@ const { discoverProcesses, serverFromDiscovery, logPaths } = require('./language
 const METHODS = new Set(['GetUserStatus', 'GetCascadeTrajectory', 'GetCascadeTrajectoryGeneratorMetadata']);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Antigravity 2.34+ stopped passing --csrf_token on the language-server command
+// line; the hub page carries the session token instead (bootstrap config /
+// localStorage), and the launcher reads it through CDP. Shared shape check so a
+// hostile page value can never become a header injection.
+function sessionCsrfToken(value) {
+  if (typeof value !== 'string') return null;
+  const token = value.trim();
+  return /^[A-Za-z0-9_.-]{16,200}$/.test(token) ? token : null;
+}
+
 async function readLogTail(file) {
   const handle = await fs.open(file, 'r');
   try {
@@ -17,10 +27,16 @@ async function readLogTail(file) {
 
 // Only explicitly allowed read RPCs. No raw service data is returned to a renderer.
 class LanguageService {
-  constructor({ profile, target = 'hub', parentPid, processes = discoverProcesses, readLog = readLogTail, transport = http.request } = {}) {
-    Object.assign(this, { profile, target, parentPid, processes, readLog, transport });
+  constructor({ profile, target = 'hub', parentPid, processes = discoverProcesses, readLog = readLogTail, transport = http.request, getCsrf } = {}) {
+    Object.assign(this, { profile, target, parentPid, processes, readLog, transport, getCsrf });
     this.requests = new Set();
     this.generation = 0;
+  }
+
+  // Session token reported by the AG hub page (AG 2.34+); used only when the
+  // language-server command line no longer carries one.
+  csrfToken() {
+    return sessionCsrfToken(typeof this.getCsrf === 'function' ? this.getCsrf() : null);
   }
 
   async discover() {
@@ -34,7 +50,7 @@ class LanguageService {
       if (this.target === 'ide') {
         if (rows.length !== 1) throw new Error('等待唯一的 IDE 对话后台');
         const row = rows[0];
-        const csrf = row.command?.match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
+        const csrf = row.command?.match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1] || this.csrfToken();
         const candidates = [];
         if (csrf) for (const port of [...row.ports].slice(0, 16)) {
           if (generation !== this.generation) throw new Error('采集已取消');
@@ -48,7 +64,7 @@ class LanguageService {
         if (candidates.length === 1) server = candidates[0];
       } else {
         for (const file of logPaths(this.profile)) {
-          try { server = serverFromDiscovery(await this.readLog(file, 'utf8'), rows); break; }
+          try { server = serverFromDiscovery(await this.readLog(file, 'utf8'), rows, this.csrfToken()); break; }
           catch { /* Try the next known host log path; do not expose paths or credentials. */ }
         }
         // The startup "listening on random port" line rotates out of the log
@@ -57,7 +73,7 @@ class LanguageService {
         // the same verified pattern as the IDE branch above.
         if (!server && rows.length === 1) {
           const row = rows[0];
-          const csrf = row.command?.match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1];
+          const csrf = row.command?.match(/--csrf_token(?:=|\s+)"?([^\s"]+)/)?.[1] || this.csrfToken();
           if (csrf) {
             let found = 0;
             for (const port of [...row.ports].slice(0, 16)) {
@@ -158,4 +174,4 @@ class LanguageService {
   }
 }
 
-module.exports = { LanguageService, GUID };
+module.exports = { LanguageService, GUID, sessionCsrfToken };

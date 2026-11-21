@@ -28,6 +28,16 @@ async function main() {
   let failLaunch = false;
   let conflict = false;
   let cleanupFails = false;
+  // 可变账号状态：switch 路由翻转 active，用于断言切号后 UI 面板确实刷新。
+  const accountsState = {
+    supported: true,
+    current: { email: 'active@gmail.com', authMethod: 'consumer', scope: 'u-1' },
+    accounts: [
+      { id: 'active', email: 'active@gmail.com', authMethod: 'consumer', alias: null, note: null, capturedAt: 't1', updatedAt: 't2', lastUsedAt: new Date().toISOString(), active: true },
+      { id: 'second', email: 'second@gmail.com', authMethod: 'consumer', alias: '备用号', note: '测试备注', capturedAt: 't1', updatedAt: 't2', lastUsedAt: null, active: false }
+    ],
+    errors: []
+  };
   const server = http.createServer(async (req, res) => {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (!route.startsWith('/api/')) {
@@ -57,19 +67,14 @@ async function main() {
     if (route === '/api/launch' && failLaunch) { res.statusCode = 409; result = { ok: false, error: 'Synthetic launch failure', code: 'TARGET_NOT_FOUND' }; }
     if (route === '/api/launch' && conflict) { res.statusCode = 409; result = { ok: false, code: 'PROCESS_CONFLICT', error: '已有 AG 进程' }; }
     if (route === '/api/clean-and-launch' && cleanupFails) { res.statusCode = 409; result = { ok: false, code: 'CLEANUP_FAILED', error: '进程未退出' }; }
-    if (route === '/api/accounts') result = {
-      supported: true,
-      current: { email: 'active@gmail.com', authMethod: 'consumer', scope: 'u-1' },
-      accounts: [
-        {
-          id: 'active', email: 'active@gmail.com', authMethod: 'consumer', alias: null, note: null,
-          capturedAt: 't1', updatedAt: 't2', lastUsedAt: new Date().toISOString(), active: true
-        },
-        { id: 'second', email: 'second@gmail.com', authMethod: 'consumer', alias: '备用号', note: '测试备注', capturedAt: 't1', updatedAt: 't2', lastUsedAt: null, active: false }
-      ],
-      errors: []
-    };
-    if (route === '/api/accounts/switch') result = { ok: true, email: 'second@gmail.com' };
+    if (route === '/api/accounts') result = accountsState;
+    if (route === '/api/accounts/switch') {
+      accountsState.accounts[0].active = false;
+      accountsState.accounts[1].active = true;
+      accountsState.accounts[1].lastUsedAt = new Date().toISOString();
+      accountsState.current = { email: 'second@gmail.com', authMethod: 'consumer', scope: 'u-2' };
+      result = { ok: true, email: 'second@gmail.com' };
+    }
     if (route === '/api/accounts/capture') result = { ok: true, id: 'second', email: 'second@gmail.com', created: true };
     if (route === '/api/accounts/meta') result = { ok: true, id: input.id, email: 'second@gmail.com', alias: input.alias, note: input.note };
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -182,6 +187,10 @@ async function main() {
     await evaluate("[...document.querySelectorAll('#accountList .account-item:not(.active) .account-btn')][0].click()");
     await waitFor("[...document.querySelectorAll('#consoleBox .log-line')].some(l => l.textContent.includes('已切换到账号'))");
     assert.ok(calls.some(call => call.route === '/api/accounts/switch' && call.input.id === 'second'));
+    // 切号后面板必须刷新：顶栏与“当前”标记要跟着切到新账号（accountsBusy 守卫吞刷新曾致卡死）。
+    await waitFor("document.getElementById('currentAccountEmail').textContent === '备用号'");
+    assert.equal(await evaluate("document.querySelectorAll('#accountList .account-item.active').length"), 1);
+    assert.match(await evaluate("document.querySelector('#accountList .account-item.active .account-name').textContent"), /备用号/);
     calls.length = 0;
     await evaluate("document.querySelector('.account-actions [data-action=capture-account]').click()");
     await waitFor("[...document.querySelectorAll('#consoleBox .log-line')].some(l => l.textContent.includes('已保存账号'))");
@@ -192,7 +201,7 @@ async function main() {
     await click('finishAddAccountBtn');
     await waitFor("document.getElementById('accountModal').style.display === 'none'");
     assert.ok(calls.some(call => call.route === '/api/accounts/capture'));
-    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel');
+    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh');
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch {} socket.close(); }
     if (browser.exitCode === null) browser.kill();

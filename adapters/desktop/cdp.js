@@ -4,7 +4,7 @@ const http = require('node:http');
 const { randomUUID } = require('node:crypto');
 const WebSocket = require('ws');
 const { disposeSource } = require('./renderer');
-const { GUID } = require('./language-service');
+const { GUID, sessionCsrfToken } = require('./language-service');
 const { currentConversationId } = require('../../features/conversation-context');
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -113,6 +113,9 @@ class CdpHub {
     this.running = false;
     this.pendingConnections = new Set();
     this.orphanScripts = new Map();
+    // AG 2.34+ keeps the language-server session token only inside the hub page
+    // (bootstrap config / localStorage); handed to the statistics client on demand.
+    this.sessionCsrf = null;
     this.status = { cdpTargets: 0, cdpSockets: 0, injectCount: 0, lastInjectAt: 0, cdpError: '', cdpLoopRunning: false };
   }
 
@@ -164,7 +167,10 @@ class CdpHub {
     connection.metricsAt = Date.now();
     const generation = connection.injectGeneration;
     try {
-      const location = await connection.command('Runtime.evaluate', { expression: `({ href: location.href, conversationId: (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}) })`, contextId, returnByValue: true });
+      const location = await connection.command('Runtime.evaluate', { expression: `({ href: location.href, conversationId: (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}), csrf: ((window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken) || (window.localStorage && window.localStorage.getItem && window.localStorage.getItem('agy_session_csrf_token')) || '') })`, contextId, returnByValue: true });
+      // Capture the page-reported session token before sampling so the statistics
+      // client can authenticate even when the command line no longer carries it.
+      this.sessionCsrf = sessionCsrfToken(location.result?.value?.csrf) || this.sessionCsrf;
       const href = location.result?.value?.href;
       if (!this.running || !connection.contexts.has(contextId) || !validTarget({ type: 'page', url: href,
         webSocketDebuggerUrl: connection.url }, Number(new URL(connection.url).port))) return;
@@ -291,6 +297,7 @@ class CdpHub {
 
   async stop() {
     this.running = false;
+    this.sessionCsrf = null;
     this.onStop();
     clearInterval(this.timer);
     for (const connection of this.pendingConnections) if (!connection.connected) connection.close();

@@ -553,13 +553,15 @@ async function switchAccount(id, email, alias) {
   try {
     const result = await api.switchAccount(id);
     appendLog('SYSTEM', result.already ? `账号 ${label} 已是当前登录` : `已切换到账号 ${label}，正在重新启动`, 'tag-proxy');
-    await loadAccounts();
   } catch (error) {
     report(error);
     renderPhase('error');
   } finally {
     accountsBusy = false;
   }
+  // 必须在 busy 释放后刷新：loadAccounts 的 accountsBusy 守卫会吞掉操作期间的请求，
+  // 否则切号后页面一直停留在打开工具时的账号（曾致当前账号指示卡死）。
+  await loadAccounts();
 }
 
 // Antigravity 2.33+ 不再把邮箱写进凭证，后端识别失败时会要求补邮箱。
@@ -583,8 +585,9 @@ async function captureAccount() {
   try {
     const result = await captureCurrentAccount();
     appendLog('SYSTEM', result.created ? `已保存账号 ${result.email} 的登录档案` : `账号 ${result.email} 的档案已更新`, 'tag-proxy');
-    await loadAccounts();
   } catch (error) { report(error); } finally { accountsBusy = false; }
+  // 同 switchAccount：busy 释放后再刷新，避免刷新被 loadAccounts 的守卫吞掉。
+  await loadAccounts();
 }
 
 async function removeAccount(id, email) {

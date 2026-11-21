@@ -23,7 +23,9 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   const desktop = createDesktopAdapter(testMode);
   let dictionary = loadDictionary(rootDir, dataDir);
   const host = createHost({ native, testMode, events });
-  const languageService = new LanguageService({ profile: desktop.profile });
+  // AG 2.34+ 移除了命令行 --csrf_token：会话令牌由 CdpHub 从 hub 页面读取后
+  // 经此回调供给统计客户端（闭包惰性求值，metrics 触发时 cdp 已初始化）。
+  const languageService = new LanguageService({ profile: desktop.profile, getCsrf: () => cdp.sessionCsrf });
   const contextMonitor = new ContextMonitor(languageService);
   const accounts = new Accounts({ dataDir, events });
   const logCleanup = new LogCleanup({
