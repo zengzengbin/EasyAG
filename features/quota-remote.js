@@ -441,6 +441,7 @@ class QuotaRemote {
   constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null }) {
     Object.assign(this, { accounts, dataDir, events, now, post, proxyPort });
     this.pending = null;
+    this._tokenCache = new Map(); // accountId → { accessToken, expiresAt }
   }
 
   file() { return path.join(this.dataDir, CACHE_FILE); }
@@ -511,7 +512,7 @@ class QuotaRemote {
       if (!email) continue;
       if (results.length) await delay(600); // 账号间节流，缓解代理并发握手重置
       try {
-        const snapshot = await this.fetchFor(account.id, email);
+        const snapshot = await this.fetchFor(account.id, email, 0);
         snapshot.sampledAt = new Date(this.now()).toISOString();
         delete snapshot.error;
         // 结构诊断（字段名+窗口+fraction，无正文/token），一次性排障用。
@@ -543,15 +544,30 @@ class QuotaRemote {
     return { ok: true, results, failed, total: results.length };
   }
 
-  async fetchFor(accountId, email) {
+  // access_token 有效期 ~1h：同一会话内重复刷新不再重打 oauth token 接口；
+  // 401 时清缓存用 refreshToken 换新的并重跑一次（attempt 只许加一次）。
+  async _accessToken(accountId, refreshToken, opts, forceRefresh = false) {
+    const hit = this._tokenCache.get(accountId);
+    if (!forceRefresh && hit && hit.expiresAt > this.now() + 60_000) return hit.accessToken;
+    const accessToken = await refreshAccessToken(refreshToken, opts);
+    this._tokenCache.set(accountId, { accessToken, expiresAt: this.now() + 50 * 60_000 });
+    return accessToken;
+  }
+
+  async fetchFor(accountId, email, attempt) {
     // tokenFor 对当前激活账号优先读内存里的 live 凭证（最新），其余读 DPAPI 档案。
     const { refreshToken } = await this.accounts.tokenFor(accountId);
     if (!refreshToken) throw quotaError('账号档案中无可用登录凭证，请重新保存该账号', 'NO_TOKEN');
     const opts = { proxyPort: this.proxyPort() || null, post: this.post };
-    const accessToken = await refreshAccessToken(refreshToken, opts);
+    const accessToken = await this._accessToken(accountId, refreshToken, opts, attempt > 0);
+    // models 不依赖 project：与 loadCodeAssist 并行发出，每账号省一跳往返。
+    const modelsPromise = fetchAvailableModels(accessToken, opts).catch(error => ({ __error: error }));
     let project = null;
     try { project = await fetchProjectId(accessToken, opts); }
-    catch { /* project 拿不到就无参查额度（部分账号可用） */ }
+    catch (error) {
+      if (error?.code === 'UNAUTHORIZED' && attempt === 0) return this._retryUnauthorized(accountId, email, attempt);
+      /* project 拿不到就无参查额度（部分账号可用） */
+    }
     // 两个接口互补：summary 出窗口分组（Claude/GPT），models 出按模型额度（Gemini）。
     // 任一成功即算 live；都失败才报错。
     let summary = null, summaryError = null, diag = null;
@@ -560,11 +576,23 @@ class QuotaRemote {
       summary = normalizeQuotaSummary(raw);
       diag = { summary: diagSummary(raw) };
     } catch (error) { summaryError = error; }
-    const rawModels = await fetchAvailableModels(accessToken, opts).catch(() => null);
+    const modelsResult = await modelsPromise;
+    if (modelsResult?.__error?.code === 'UNAUTHORIZED' && attempt === 0) {
+      return this._retryUnauthorized(accountId, email, attempt);
+    }
+    const rawModels = modelsResult && !modelsResult.__error ? modelsResult : null;
     const models = normalizeModels(rawModels);
     if (diag) diag.models = diagModels(rawModels);
+    if (summaryError?.code === 'UNAUTHORIZED' && !summary && !models.length && attempt === 0) {
+      return this._retryUnauthorized(accountId, email, attempt);
+    }
     if (!summary && !models.length) throw summaryError || quotaError('额度接口无响应', 'QUOTA_FAILED');
     return { description: summary?.description || '', groups: summary?.groups || [], models, diag };
+  }
+
+  _retryUnauthorized(accountId, email, attempt) {
+    this._tokenCache.delete(accountId);
+    return this.fetchFor(accountId, email, attempt + 1);
   }
 }
 

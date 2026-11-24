@@ -226,6 +226,11 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
   // 并发刷新合并为一个任务
   const second = quota.refresh();
   assert.equal(second, quota.pending ?? second);
+  // access_token 内存缓存：同一会话再刷一次，成功的账号不再换 token
+  // （失败的 b@x.com 无缓存可复用，仍会再换一次——凭证类错误本就该重试）
+  const tokenCallsBefore = post.calls.filter(c => c.url.includes('/token') && c.body.includes('RT-A')).length;
+  await quota.refresh();
+  assert.equal(post.calls.filter(c => c.url.includes('/token') && c.body.includes('RT-A')).length, tokenCallsBefore);
 });
 
 test('collectAll works when project lookup fails (quota queried without project)', async t => {
