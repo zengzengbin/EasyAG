@@ -15,6 +15,7 @@ const OAUTH_CLIENT_SECRET = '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';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const LOAD_CODE_ASSIST_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
 const QUOTA_SUMMARY_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary';
+const FETCH_MODELS_URL = 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels';
 const USER_AGENT = 'antigravity/1.104.0 windows/amd64';
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -240,6 +241,34 @@ function normalizeQuotaSummary(raw) {
   return { description: text(payload?.description, 200), groups };
 }
 
+// fetchAvailableModels returns per-model quotaInfo (where Gemini quota lives;
+// retrieveUserQuotaSummary groups mostly cover Claude/GPT windowed buckets).
+async function fetchAvailableModels(accessToken, opts = {}) {
+  const post = opts.post || postJson;
+  const result = await post(FETCH_MODELS_URL, {}, { ...opts, headers: authHeaders(accessToken) });
+  if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
+  if (result.status !== 200) return null; // 非致命：models 只是额度补充视图
+  return result.data;
+}
+
+function normalizeModels(raw) {
+  const models = raw?.models;
+  if (!models || typeof models !== 'object') return [];
+  const list = [];
+  for (const [key, info] of Object.entries(models)) {
+    if (!/^(gemini|claude|gpt|image|imagen)/i.test(key)) continue;
+    const fraction = finiteFraction(info?.quotaInfo?.remainingFraction);
+    if (fraction === null) continue;
+    list.push({
+      name: text(info?.displayName, 80) || text(key, 80),
+      remainingFraction: fraction,
+      resetAt: timestampIso(info?.quotaInfo?.resetTime)
+    });
+  }
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  return list;
+}
+
 class QuotaRemote {
   constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null }) {
     Object.assign(this, { accounts, dataDir, events, now, post, proxyPort });
@@ -270,6 +299,7 @@ class QuotaRemote {
       sampledAt: snapshot.sampledAt,
       description: typeof snapshot.description === 'string' ? snapshot.description : '',
       groups: Array.isArray(snapshot.groups) ? snapshot.groups : [],
+      models: Array.isArray(snapshot.models) ? snapshot.models : [],
       error: typeof snapshot.error === 'string' ? snapshot.error : null
     };
   }
@@ -341,8 +371,14 @@ class QuotaRemote {
     let project = null;
     try { project = await fetchProjectId(accessToken, opts); }
     catch { /* project 拿不到就无参查额度（部分账号可用） */ }
-    const raw = await fetchQuotaSummary(accessToken, project, opts);
-    return normalizeQuotaSummary(raw);
+    // 两个接口互补：summary 出窗口分组（Claude/GPT），models 出按模型额度（Gemini）。
+    // 任一成功即算 live；都失败才报错。
+    let summary = null, summaryError = null;
+    try { summary = normalizeQuotaSummary(await fetchQuotaSummary(accessToken, project, opts)); }
+    catch (error) { summaryError = error; }
+    const models = normalizeModels(await fetchAvailableModels(accessToken, opts).catch(() => null));
+    if (!summary && !models.length) throw summaryError || quotaError('额度接口无响应', 'QUOTA_FAILED');
+    return { description: summary?.description || '', groups: summary?.groups || [], models };
   }
 }
 
@@ -352,6 +388,8 @@ module.exports = {
   refreshAccessToken,
   fetchProjectId,
   fetchQuotaSummary,
+  fetchAvailableModels,
+  normalizeModels,
   normalizeQuotaSummary,
   normalizeBucket,
   normalizeGroup,

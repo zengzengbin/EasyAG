@@ -8,6 +8,7 @@ const {
   refreshAccessToken,
   fetchQuotaSummary,
   normalizeQuotaSummary,
+  normalizeModels,
   finiteFraction,
   timestampIso
 } = require('../features/quota-remote');
@@ -27,6 +28,15 @@ function fakeAccounts({ tokens = {}, accounts = [] } = {}) {
     }
   };
 }
+
+const MODELS = {
+  models: {
+    'gemini-3-pro': { displayName: 'Gemini 3 Pro', quotaInfo: { remainingFraction: 0.64, resetTime: '2026-11-25T00:00:00Z' } },
+    'claude-sonnet-4.5': { displayName: 'Claude Sonnet 4.5', quotaInfo: { remainingFraction: 0.05, resetTime: '2026-11-30T00:00:00Z' } },
+    'internal-model': { displayName: 'Internal', quotaInfo: { remainingFraction: 0.9 } },
+    'gemini-broken': { displayName: 'No quota' }
+  }
+};
 
 const SUMMARY = {
   groups: [
@@ -67,6 +77,16 @@ test('normalization handles camelCase and snake_case, clamps fractions, unwraps 
   assert.equal(finiteFraction(-0.2), 0);
   assert.equal(finiteFraction('junk'), null);
   assert.equal(timestampIso({ seconds: 1000, nanos: 500000000 }), new Date(1000500).toISOString());
+});
+
+test('normalizeModels keeps tracked models with quota, filters untracked/empty', () => {
+  const models = normalizeModels(MODELS);
+  assert.equal(models.length, 2);
+  assert.equal(models[0].name, 'Claude Sonnet 4.5'); // sorted by name
+  assert.equal(models[1].name, 'Gemini 3 Pro');
+  assert.equal(models[1].remainingFraction, 0.64);
+  assert.equal(normalizeModels({}).length, 0);
+  assert.equal(normalizeModels(null).length, 0);
 });
 
 test('refreshAccessToken posts form body and maps invalid_grant to a readable error', async () => {
@@ -117,7 +137,8 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
       ? { status: 400, data: { error: 'invalid_grant' } }
       : { status: 200, data: { access_token: 'AT-A' } },
     ':loadCodeAssist': { status: 200, data: { cloudaicompanionProject: 'proj' } },
-    ':retrieveUserQuotaSummary': { status: 200, data: SUMMARY }
+    ':retrieveUserQuotaSummary': { status: 200, data: SUMMARY },
+    ':fetchAvailableModels': { status: 200, data: MODELS }
   });
   const quota = new QuotaRemote({ accounts, dataDir, events, post });
   const result = await quota.refresh();
@@ -125,6 +146,8 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
   assert.equal(result.failed, 1);
   const live = quota.cached('a@x.com');
   assert.equal(live.groups.length, 2);
+  assert.equal(live.models.length, 2);
+  assert.equal(live.models[1].name, 'Gemini 3 Pro');
   assert.ok(Date.parse(live.sampledAt));
   const dead = quota.cached('b@x.com');
   assert.match(dead.error, /登录凭证已失效/);
@@ -152,12 +175,47 @@ test('collectAll works when project lookup fails (quota queried without project)
     ':retrieveUserQuotaSummary': ({ body }) => {
       assert.deepEqual(body, {});
       return { status: 200, data: SUMMARY };
-    }
+    },
+    ':fetchAvailableModels': { status: 200, data: MODELS }
   });
   const quota = new QuotaRemote({ accounts, dataDir, events: null, post });
   const result = await quota.refresh();
   assert.equal(result.failed, 0);
-  assert.equal(quota.cached('a@x.com').groups.length, 2);
+  const snap = quota.cached('a@x.com');
+  assert.equal(snap.groups.length, 2);
+  assert.equal(snap.models.length, 2);
+});
+
+test('models endpoint alone keeps the account live when summary fails', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const post = mockPost({
+    '/token': { status: 200, data: { access_token: 'AT' } },
+    ':loadCodeAssist': { status: 500, data: null },
+    ':retrieveUserQuotaSummary': { status: 403, data: { error: 'denied' } },
+    ':fetchAvailableModels': { status: 200, data: MODELS }
+  });
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post });
+  const result = await quota.refresh();
+  assert.equal(result.failed, 0);
+  const snap = quota.cached('a@x.com');
+  assert.equal(snap.groups.length, 0);
+  assert.equal(snap.models.length, 2);
+});
+
+test('both quota endpoints failing marks the account as error', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const post = mockPost({
+    '/token': { status: 200, data: { access_token: 'AT' } },
+    ':loadCodeAssist': { status: 500, data: null },
+    ':retrieveUserQuotaSummary': { status: 500, data: null },
+    ':fetchAvailableModels': { status: 500, data: null }
+  });
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post });
+  const result = await quota.refresh();
+  assert.equal(result.failed, 1);
+  assert.ok(quota.cached('a@x.com').error);
 });
 
 test('forget removes cached quota for a removed account', async t => {
@@ -187,5 +245,5 @@ test('proxyPort is forwarded to the transport layer', async t => {
   };
   const quota = new QuotaRemote({ accounts, dataDir, events: null, post, proxyPort: () => 7899 });
   await quota.refresh();
-  assert.deepEqual(seen, [7899, 7899, 7899]);
+  assert.deepEqual(seen, [7899, 7899, 7899, 7899]);
 });

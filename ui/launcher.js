@@ -547,6 +547,10 @@ function quotaSummaryText(snapshot) {
       lines.push(`${group.name || bucket.name || '额度'}${windowLabel ? ' · ' + windowLabel : ''}: ${pct}%${reset}`);
     }
   }
+  for (const model of snapshot.models || []) {
+    const reset = model.resetAt ? ` · ${new Date(model.resetAt).toLocaleString()} 重置` : '';
+    lines.push(`${model.name}: ${Math.round(model.remainingFraction * 100)}%${reset}`);
+  }
   return lines;
 }
 
@@ -564,7 +568,8 @@ function buildQuotaChip(account) {
   const fractions = (quota.groups || [])
     .flatMap(group => group.buckets || [])
     .filter(bucket => !bucket.disabled && bucket.remainingFraction !== null && bucket.remainingFraction !== undefined)
-    .map(bucket => bucket.remainingFraction);
+    .map(bucket => bucket.remainingFraction)
+    .concat((quota.models || []).map(model => model.remainingFraction).filter(value => value !== null && value !== undefined));
   if (!fractions.length) {
     chip.textContent = '额度未知';
     chip.title = `已采样 ${ageText(quota.sampledAt)}前，但接口未返回可用额度`;
