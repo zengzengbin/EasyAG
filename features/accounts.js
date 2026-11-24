@@ -251,6 +251,28 @@ class Accounts {
     return { ok: true, id, email: header.email, alias: next?.alias || null, note: next?.note || null };
   }
 
+  // Backend-only: return the refresh token for a profile. For the active
+  // account prefer the live credential blob (it is freshest); otherwise read
+  // the DPAPI profile payload. Tokens never leave this process.
+  async tokenFor(id) {
+    const file = this._profilePath(id);
+    const header = readHeaderFile(file);
+    try {
+      const live = await this.credential.readAntigravityCredential();
+      if (live?.blobB64) {
+        const json = parseCredentialBlob(live.blobB64);
+        const email = this._resolveLiveEmail(json);
+        if (email && normalizeEmail(email) === normalizeEmail(header.email)) {
+          const token = json?.token?.refresh_token;
+          if (typeof token === 'string' && token) return { refreshToken: token, source: 'live' };
+        }
+      }
+    } catch { /* live credential unreadable: fall back to the profile */ }
+    const profile = await this._loadProfile(file);
+    const token = parseCredentialBlob(profile.credential.blobB64)?.token?.refresh_token;
+    return { refreshToken: typeof token === 'string' && token ? token : null, source: 'profile' };
+  }
+
   touch(email) {
     const id = slugify(email);
     if (!this._readHeader(id)) return null;

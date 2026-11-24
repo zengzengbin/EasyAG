@@ -14,6 +14,7 @@ const { createHost } = require('./host');
 const { createApi } = require('./api');
 const { LanguageService } = require('../adapters/desktop/language-service');
 const { ContextMonitor } = require('../features/context-monitor');
+const { QuotaRemote } = require('../features/quota-remote');
 const { LogCleanup } = require('../features/log-cleanup');
 
 function createApplication({ rootDir, dataDir, native = false, testMode = false, fetchBytes, onClose = () => {} }) {
@@ -28,6 +29,11 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   const languageService = new LanguageService({ profile: desktop.profile, getCsrf: () => cdp.sessionCsrf });
   const contextMonitor = new ContextMonitor(languageService);
   const accounts = new Accounts({ dataDir, events });
+  // 额度直连 Google（用户手动触发）：开启免 TUN 代理时经本地代理端口走 CONNECT 隧道。
+  const quotaRemote = new QuotaRemote({
+    accounts, dataDir, events,
+    proxyPort: () => settings.get().enableProxy ? settings.get().port : null
+  });
   const logCleanup = new LogCleanup({
     events,
     isRunning: async () => testMode || session?.phase === 'running' || (await desktop.running('hub')) || (await desktop.running('ide'))
@@ -71,7 +77,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, logCleanup, updater, accounts,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, logCleanup, updater, accounts, quotaRemote,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};

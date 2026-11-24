@@ -472,6 +472,8 @@ function renderAccounts(state) {
       used.textContent = `最近使用 ${ageText(account.lastUsedAt)}`;
       parts.push(used);
     }
+    const quotaChip = buildQuotaChip(account);
+    if (quotaChip) parts.push(quotaChip);
     if (!parts.length) {
       const saved = document.createElement('span');
       saved.className = 'account-email';
@@ -530,6 +532,65 @@ function renderAccounts(state) {
   if (state.errors?.length) {
     for (const item of state.errors) appendLog('SYSTEM', `账号档案 ${item.file} 无法读取: ${item.error}`, 'tag-alert');
   }
+}
+
+// 额度展示：chip 显示最紧张的分组百分比，tooltip 列出全部窗口明细。
+// snapshot: { sampledAt, groups: [{name,buckets:[{window,remainingFraction,resetAt,disabled}]}], error }
+function quotaSummaryText(snapshot) {
+  const lines = [];
+  for (const group of snapshot.groups || []) {
+    for (const bucket of group.buckets || []) {
+      if (bucket.disabled || bucket.remainingFraction === null || bucket.remainingFraction === undefined) continue;
+      const pct = Math.round(bucket.remainingFraction * 100);
+      const windowLabel = bucket.window === 'WEEKLY' ? '周' : bucket.window ? bucket.window : '';
+      const reset = bucket.resetAt ? ` · ${new Date(bucket.resetAt).toLocaleString()} 重置` : '';
+      lines.push(`${group.name || bucket.name || '额度'}${windowLabel ? ' · ' + windowLabel : ''}: ${pct}%${reset}`);
+    }
+  }
+  return lines;
+}
+
+function buildQuotaChip(account) {
+  const quota = account.quota;
+  if (!quota) return null;
+  const chip = document.createElement('span');
+  chip.className = 'account-quota';
+  if (quota.error) {
+    chip.classList.add('quota-error');
+    chip.textContent = '额度获取失败';
+    chip.title = `${quota.error}（${ageText(quota.sampledAt)}前尝试）`;
+    return chip;
+  }
+  const fractions = (quota.groups || [])
+    .flatMap(group => group.buckets || [])
+    .filter(bucket => !bucket.disabled && bucket.remainingFraction !== null && bucket.remainingFraction !== undefined)
+    .map(bucket => bucket.remainingFraction);
+  if (!fractions.length) {
+    chip.textContent = '额度未知';
+    chip.title = `已采样 ${ageText(quota.sampledAt)}前，但接口未返回可用额度`;
+    return chip;
+  }
+  const min = Math.min(...fractions);
+  chip.textContent = `剩余 ${Math.round(min * 100)}%`;
+  chip.classList.add(min <= 0.2 ? 'quota-low' : min <= 0.5 ? 'quota-mid' : 'quota-ok');
+  chip.title = `${quotaSummaryText(quota).join('\n') || '无明细'}\n采样于 ${ageText(quota.sampledAt)}前`;
+  return chip;
+}
+
+async function refreshQuota() {
+  const btn = element('refreshQuotaBtn');
+  if (accountsBusy) return;
+  accountsBusy = true;
+  if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+  try {
+    const result = await api.refreshQuota();
+    appendLog('SYSTEM', `额度刷新完成：${result.total - result.failed}/${result.total} 个账号成功`, 'tag-proxy');
+  } catch (error) { report(error); } finally {
+    accountsBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '刷新额度'; }
+  }
+  // busy 释放后再刷新账号列表（quotaUpdated 事件也会触发，双保险）。
+  await loadAccounts();
 }
 
 async function editAccountMeta(account) {
@@ -672,7 +733,8 @@ const actions = {
   'add-account': beginAddAccount,
   'finish-add-account': finishAddAccount,
   'dismiss-account': dismissAccountModal,
-  'import-account': importAccount
+  'import-account': importAccount,
+  'refresh-quota': refreshQuota
 };
 
 document.addEventListener('click', event => {
@@ -759,7 +821,7 @@ async function init() {
       const message = JSON.parse(event.data);
       renderStatus(message);
       if (message.category) appendLog(message.category, message.message, message.cls, message.at);
-      if (message.category === 'ACCOUNT') void loadAccounts();
+      if (message.category === 'ACCOUNT' || message.quotaUpdated) void loadAccounts();
     } catch (error) { report(error); }
   };
   pollTimer = setInterval(async () => {

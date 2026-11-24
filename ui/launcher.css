@@ -1221,6 +1221,19 @@ body {
 .account-sub .account-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-sub .sub-sep { width: 1px; height: 8px; background: var(--panel-rule); flex: 0 0 auto; }
 .account-sub .account-used { white-space: nowrap; }
+.account-quota {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--panel-rule);
+  font-size: 9.5px;
+  line-height: 14px;
+}
+.account-quota.quota-ok { color: var(--green); }
+.account-quota.quota-mid { color: #c69026; border-color: #c6902644; }
+.account-quota.quota-low { color: #e16e65; border-color: #e16e6544; font-weight: 600; }
+.account-quota.quota-error { color: #e16e65; border-style: dashed; }
 .accounts-panel .account-item-actions { display: flex; gap: 1px; flex: 0 0 auto; }
 .accounts-panel .account-item-actions .account-btn {
   width: 22px;

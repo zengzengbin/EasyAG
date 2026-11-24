@@ -1,0 +1,361 @@
+// Per-account live quota via the Antigravity OAuth token in each DPAPI profile.
+// 2026-11-24 用户撤销了 "token 不直连 Google" 的红线（参考 AntigravityManager）：
+// 本模块仅在用户点击「刷新额度」时，用各账号档案中的 refresh_token 向
+// oauth2.googleapis.com 换新 access_token，再调 cloudcode-pa 内部接口读取额度。
+// 安全边界不变：token 只在本进程内存中使用，不出后端、不进日志、不进 API 响应。
+const http = require('node:http');
+const https = require('node:https');
+const tls = require('node:tls');
+const path = require('node:path');
+const { readJson, writeJson } = require('../core/storage');
+
+// Antigravity 的公开 OAuth client（与 AG 本体及 AntigravityManager 共用）。
+const OAUTH_CLIENT_ID = '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
+const OAUTH_CLIENT_SECRET = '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';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const LOAD_CODE_ASSIST_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
+const QUOTA_SUMMARY_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary';
+const USER_AGENT = 'antigravity/1.104.0 windows/amd64';
+const REQUEST_TIMEOUT_MS = 15000;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const CACHE_VERSION = 1;
+const CACHE_FILE = 'quota-cache.json';
+
+function readStreamBounded(stream, maxBytes = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    stream.on('data', chunk => {
+      total += chunk.length;
+      if (total > maxBytes) { stream.destroy(new Error('响应体积超出上限')); return; }
+      chunks.push(chunk);
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('error', reject);
+  });
+}
+
+// 直连 POST；enableProxy 时改走本地代理 CONNECT 隧道（TLS 端到端，代理看不到内容）。
+function postJson(targetUrl, body, { headers = {}, timeoutMs = REQUEST_TIMEOUT_MS, proxyPort = null } = {}) {
+  const parsed = new URL(targetUrl);
+  const payload = typeof body === 'string' ? body : JSON.stringify(body ?? {});
+  const requestHeaders = {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(payload),
+    'User-Agent': USER_AGENT,
+    ...headers
+  };
+  return new Promise((resolve, reject) => {
+    const finish = res => {
+      readStreamBounded(res).then(buffer => {
+        let data = null;
+        try { data = JSON.parse(buffer.toString('utf8')); } catch { /* 状态码先行，正文只当提示 */ }
+        resolve({ status: res.statusCode, data, text: buffer.toString('utf8').slice(0, 500) });
+      }, reject);
+    };
+    const send = () => https.request({
+      hostname: parsed.hostname,
+      port: parsed.port || 443,
+      path: parsed.pathname + parsed.search,
+      method: 'POST',
+      headers: requestHeaders,
+      timeout: timeoutMs
+    }, finish);
+    if (!proxyPort) {
+      const req = send();
+      req.on('timeout', () => req.destroy(new Error('连接超时')));
+      req.on('error', reject);
+      req.end(payload);
+      return;
+    }
+    const connectReq = http.request({
+      hostname: '127.0.0.1',
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${parsed.hostname}:${parsed.port || 443}`,
+      timeout: timeoutMs
+    });
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new Error(`代理隧道握手失败 (${res.statusCode})`));
+        return;
+      }
+      const tlsSocket = tls.connect({ socket, servername: parsed.hostname });
+      const req = https.request({
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: parsed.pathname + parsed.search,
+        method: 'POST',
+        headers: requestHeaders,
+        createConnection: () => tlsSocket,
+        timeout: timeoutMs
+      }, finish);
+      req.on('timeout', () => req.destroy(new Error('请求超时')));
+      req.on('error', reject);
+      req.end(payload);
+    });
+    connectReq.on('timeout', () => connectReq.destroy(new Error('连接本地代理端口超时')));
+    connectReq.on('error', reject);
+    connectReq.end();
+  });
+}
+
+async function refreshAccessToken(refreshToken, opts = {}) {
+  const post = opts.post || postJson;
+  const params = new URLSearchParams({
+    client_id: OAUTH_CLIENT_ID,
+    client_secret: OAUTH_CLIENT_SECRET,
+    refresh_token: refreshToken,
+    grant_type: 'refresh_token'
+  });
+  const result = await post(TOKEN_URL, params.toString(), {
+    ...opts,
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+  });
+  if (result.status === 200 && typeof result.data?.access_token === 'string' && result.data.access_token) {
+    return result.data.access_token;
+  }
+  const code = result.data?.error;
+  if (result.status === 400 && (code === 'invalid_grant' || code === 'token_expired')) {
+    throw quotaError('登录凭证已失效，请重新登录并保存该账号', 'TOKEN_EXPIRED');
+  }
+  if (result.status === 401 || code === 'invalid_client') {
+    throw quotaError('凭证刷新被拒绝', 'UNAUTHORIZED');
+  }
+  throw quotaError(`凭证刷新失败 (HTTP ${result.status ?? '网络错误'})`, 'REFRESH_FAILED');
+}
+
+function authHeaders(accessToken) {
+  return { Authorization: `Bearer ${accessToken}` };
+}
+
+async function fetchProjectId(accessToken, opts = {}) {
+  const post = opts.post || postJson;
+  const result = await post(LOAD_CODE_ASSIST_URL, { metadata: { ideType: 'ANTIGRAVITY' } }, {
+    ...opts,
+    headers: authHeaders(accessToken)
+  });
+  if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
+  if (result.status === 403) throw quotaError('额度接口拒绝访问 (403)', 'FORBIDDEN');
+  if (result.status !== 200) throw quotaError(`项目信息获取失败 (HTTP ${result.status})`, 'PROJECT_FAILED');
+  const project = result.data?.cloudaicompanionProject;
+  return typeof project === 'string' && project.trim() ? project.trim() : null;
+}
+
+async function fetchQuotaSummary(accessToken, project, opts = {}) {
+  const post = opts.post || postJson;
+  const body = project ? { project } : {};
+  const result = await post(QUOTA_SUMMARY_URL, body, { ...opts, headers: authHeaders(accessToken) });
+  if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
+  if (result.status === 403) {
+    // 个别账号绑定到已被拒的 project consumer：去掉 project 重试一次。
+    if (project) return fetchQuotaSummary(accessToken, null, opts);
+    throw quotaError('额度接口拒绝访问 (403)', 'FORBIDDEN');
+  }
+  if (result.status !== 200) throw quotaError(`额度查询失败 (HTTP ${result.status ?? '网络错误'})`, 'QUOTA_FAILED');
+  return result.data;
+}
+
+function quotaError(message, code) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+// ---- 归一化（沿用被移除的 quota-service 的字段约定，UI 兼容） ----
+
+function normalizeEmail(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function finiteNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function finiteFraction(value) {
+  const number = finiteNumber(value);
+  return number === null ? null : Math.min(1, Math.max(0, number));
+}
+
+function timestampIso(value) {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const time = Date.parse(value);
+    return Number.isFinite(time) ? new Date(time).toISOString() : null;
+  }
+  if (typeof value === 'object') {
+    const seconds = finiteNumber(value.seconds ?? value.sec);
+    if (seconds === null) return null;
+    const nanos = finiteNumber(value.nanos ?? 0);
+    const ms = seconds * 1000 + (nanos === null ? 0 : Math.floor(nanos / 1e6));
+    const date = new Date(ms);
+    return Number.isFinite(date.getTime()) ? new Date(ms).toISOString() : null;
+  }
+  return null;
+}
+
+function text(value, limit) {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+}
+
+function normalizeBucket(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = text(raw.bucketId ?? raw.bucket_id, 80);
+  const name = text(raw.displayName ?? raw.display_name, 80) || id;
+  if (!id && !name) return null;
+  return {
+    id: id || name,
+    name,
+    description: text(raw.description, 200),
+    window: text(raw.window, 40),
+    remainingFraction: finiteFraction(raw.remainingFraction ?? raw.remaining_fraction),
+    remainingAmount: finiteNumber(raw.remainingAmount ?? raw.remaining_amount),
+    disabled: raw.disabled === true,
+    resetAt: timestampIso(raw.resetTime ?? raw.reset_time)
+  };
+}
+
+function normalizeGroup(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = text(raw.displayName ?? raw.display_name, 80);
+  const buckets = Array.isArray(raw.buckets) ? raw.buckets.map(normalizeBucket).filter(Boolean) : [];
+  if (!name && !buckets.length) return null;
+  return { name, description: text(raw.description, 200), buckets };
+}
+
+function responsePayload(value) {
+  return value && typeof value === 'object' && value.response && typeof value.response === 'object'
+    ? value.response : value;
+}
+
+function normalizeQuotaSummary(raw) {
+  const payload = responsePayload(raw);
+  const groups = Array.isArray(payload?.groups) ? payload.groups.map(normalizeGroup).filter(Boolean) : [];
+  return { description: text(payload?.description, 200), groups };
+}
+
+class QuotaRemote {
+  constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null }) {
+    Object.assign(this, { accounts, dataDir, events, now, post, proxyPort });
+    this.pending = null;
+  }
+
+  file() { return path.join(this.dataDir, CACHE_FILE); }
+
+  readCache() {
+    const document = readJson(this.file(), { version: CACHE_VERSION, accounts: {} });
+    if (!document || typeof document !== 'object' || typeof document.accounts !== 'object' || !document.accounts) {
+      return { version: CACHE_VERSION, accounts: {} };
+    }
+    return { version: CACHE_VERSION, accounts: document.accounts };
+  }
+
+  writeCache(document) {
+    try { writeJson(this.file(), { version: CACHE_VERSION, accounts: document.accounts }); }
+    catch { /* 缓存写失败不影响实时读取 */ }
+  }
+
+  cached(email) {
+    const key = normalizeEmail(email);
+    if (!key) return null;
+    const snapshot = this.readCache().accounts[key];
+    if (!snapshot || typeof snapshot !== 'object' || typeof snapshot.sampledAt !== 'string') return null;
+    return {
+      sampledAt: snapshot.sampledAt,
+      description: typeof snapshot.description === 'string' ? snapshot.description : '',
+      groups: Array.isArray(snapshot.groups) ? snapshot.groups : [],
+      error: typeof snapshot.error === 'string' ? snapshot.error : null
+    };
+  }
+
+  decorate(state) {
+    const accounts = Array.isArray(state?.accounts)
+      ? state.accounts.map(account => ({ ...account, quota: this.cached(account.email) }))
+      : [];
+    return { ...state, accounts };
+  }
+
+  forget(email) {
+    const key = normalizeEmail(email);
+    if (!key) return;
+    const document = this.readCache();
+    if (!(key in document.accounts)) return;
+    delete document.accounts[key];
+    this.writeCache(document);
+  }
+
+  log(message, tag = 'tag-proxy') { this.events?.log('QUOTA', message, tag); }
+
+  // 手动刷新全部账号：逐个解密档案拿 refresh_token → 换 access_token → 查额度。
+  // 结果（含错误）按邮箱写入缓存；任何一步失败只影响该账号。
+  refresh() {
+    if (this.pending) return this.pending;
+    const task = this.collectAll();
+    this.pending = task;
+    task.finally(() => { if (this.pending === task) this.pending = null; });
+    return task;
+  }
+
+  async collectAll() {
+    const state = await this.accounts.list();
+    const results = [];
+    const document = this.readCache();
+    for (const account of state.accounts || []) {
+      const email = normalizeEmail(account.email);
+      if (!email) continue;
+      try {
+        const snapshot = await this.fetchFor(account.id, email);
+        snapshot.sampledAt = new Date(this.now()).toISOString();
+        delete snapshot.error;
+        document.accounts[email] = snapshot;
+        results.push({ email, state: 'live' });
+        this.log(`账号 ${email} 额度已刷新`);
+      } catch (error) {
+        document.accounts[email] = {
+          sampledAt: new Date(this.now()).toISOString(),
+          description: '', groups: [],
+          error: error.message || '额度获取失败'
+        };
+        results.push({ email, state: 'error', error: error.message });
+        this.log(`账号 ${email} 额度获取失败: ${error.message}`, 'tag-warn');
+      }
+    }
+    this.writeCache(document);
+    try { this.events?.publish({ quotaUpdated: true }); } catch { /* UI 可能已关闭 */ }
+    const failed = results.filter(r => r.state === 'error').length;
+    return { ok: true, results, failed, total: results.length };
+  }
+
+  async fetchFor(accountId, email) {
+    // tokenFor 对当前激活账号优先读内存里的 live 凭证（最新），其余读 DPAPI 档案。
+    const { refreshToken } = await this.accounts.tokenFor(accountId);
+    if (!refreshToken) throw quotaError('账号档案中无可用登录凭证，请重新保存该账号', 'NO_TOKEN');
+    const opts = { proxyPort: this.proxyPort() || null, post: this.post };
+    const accessToken = await refreshAccessToken(refreshToken, opts);
+    let project = null;
+    try { project = await fetchProjectId(accessToken, opts); }
+    catch { /* project 拿不到就无参查额度（部分账号可用） */ }
+    const raw = await fetchQuotaSummary(accessToken, project, opts);
+    return normalizeQuotaSummary(raw);
+  }
+}
+
+module.exports = {
+  QuotaRemote,
+  postJson,
+  refreshAccessToken,
+  fetchProjectId,
+  fetchQuotaSummary,
+  normalizeQuotaSummary,
+  normalizeBucket,
+  normalizeGroup,
+  finiteFraction,
+  timestampIso,
+  OAUTH_CLIENT_ID
+};

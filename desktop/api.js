@@ -104,7 +104,10 @@ function createApi(app) {
         return json(response, result, result.ok ? 200 : 409);
       }
       if (method === 'GET' && route === '/api/accounts') {
-        return json(response, await app.accounts.list());
+        return json(response, app.quotaRemote.decorate(await app.accounts.list()));
+      }
+      if (method === 'POST' && route === '/api/quota/refresh') {
+        return json(response, await app.quotaRemote.refresh());
       }
       if (method === 'POST' && route === '/api/accounts/capture') {
         const data = await readBody(request);
@@ -122,6 +125,7 @@ function createApi(app) {
       if (method === 'POST' && route === '/api/accounts/remove') {
         const data = await readBody(request);
         const result = await app.accounts.remove(data.id);
+        if (result.ok) app.quotaRemote.forget(result.email);
         return json(response, result);
       }
       if (method === 'POST' && route === '/api/accounts/import') {

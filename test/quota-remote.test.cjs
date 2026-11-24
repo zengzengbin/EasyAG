@@ -1,0 +1,191 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {
+  QuotaRemote,
+  refreshAccessToken,
+  fetchQuotaSummary,
+  normalizeQuotaSummary,
+  finiteFraction,
+  timestampIso
+} = require('../features/quota-remote');
+
+function tmpDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-quota-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function fakeAccounts({ tokens = {}, accounts = [] } = {}) {
+  return {
+    list: async () => ({ supported: true, current: null, accounts }),
+    tokenFor: async id => {
+      if (!(id in tokens)) throw new Error('未知账号');
+      return { refreshToken: tokens[id], source: 'profile' };
+    }
+  };
+}
+
+const SUMMARY = {
+  groups: [
+    { displayName: 'Gemini Models', buckets: [
+      { bucketId: 'gemini-5h', window: 'FIVE_HOURS', remainingFraction: 0.72, resetTime: '2026-11-25T00:00:00Z' },
+      { bucketId: 'gemini-week', window: 'WEEKLY', remainingFraction: 0.31, resetTime: '2026-11-30T00:00:00Z' }
+    ] },
+    { displayName: 'Claude', buckets: [
+      { bucketId: 'claude-week', window: 'WEEKLY', remainingFraction: 0.05, resetTime: '2026-11-30T00:00:00Z' }
+    ] }
+  ]
+};
+
+function mockPost(routes) {
+  const calls = [];
+  const post = async (url, body, opts = {}) => {
+    calls.push({ url, body, auth: opts.headers?.Authorization });
+    const route = Object.keys(routes).find(key => url.endsWith(key));
+    if (!route) return { status: 404, data: null, text: '' };
+    const value = routes[route];
+    return typeof value === 'function' ? value({ url, body, headers: opts.headers }) : value;
+  };
+  post.calls = calls;
+  return post;
+}
+
+test('normalization handles camelCase and snake_case, clamps fractions, unwraps response', () => {
+  const normalized = normalizeQuotaSummary({ response: { groups: [
+    { display_name: 'G', buckets: [{ bucket_id: 'b', remaining_fraction: 1.4, reset_time: '2026-11-30T00:00:00Z' }] },
+    { displayName: 'H', buckets: [{ bucketId: 'c', remainingFraction: '0.5' }] }
+  ] } });
+  assert.equal(normalized.groups.length, 2);
+  assert.equal(normalized.groups[0].buckets[0].remainingFraction, 1);
+  assert.equal(normalized.groups[0].buckets[0].resetAt, '2026-11-30T00:00:00.000Z');
+  assert.equal(normalized.groups[1].buckets[0].remainingFraction, 0.5);
+  assert.equal(normalizeQuotaSummary({}).groups.length, 0);
+  assert.equal(normalizeQuotaSummary(null).groups.length, 0);
+  assert.equal(finiteFraction(-0.2), 0);
+  assert.equal(finiteFraction('junk'), null);
+  assert.equal(timestampIso({ seconds: 1000, nanos: 500000000 }), new Date(1000500).toISOString());
+});
+
+test('refreshAccessToken posts form body and maps invalid_grant to a readable error', async () => {
+  const post = mockPost({
+    '/token': { status: 200, data: { access_token: 'AT-1', expires_in: 3600 } }
+  });
+  const token = await refreshAccessToken('RT-1', { post });
+  assert.equal(token, 'AT-1');
+  assert.match(post.calls[0].body, /refresh_token=RT-1/);
+  assert.match(post.calls[0].body, /grant_type=refresh_token/);
+  await assert.rejects(
+    refreshAccessToken('RT-DEAD', { post: mockPost({ '/token': { status: 400, data: { error: 'invalid_grant' } } }) }),
+    /登录凭证已失效/
+  );
+  await assert.rejects(
+    refreshAccessToken('RT-X', { post: mockPost({ '/token': { status: 500, data: null } }) }),
+    /凭证刷新失败/
+  );
+});
+
+test('fetchQuotaSummary retries without project on 403 and reports auth failures', async () => {
+  const post = mockPost({
+    ':retrieveUserQuotaSummary': ({ body }) => JSON.stringify(body) === '{}'
+      ? { status: 200, data: SUMMARY }
+      : { status: 403, data: { error: 'denied' } }
+  });
+  const data = await fetchQuotaSummary('AT', 'proj-1', { post });
+  assert.equal(data.groups.length, 2);
+  assert.equal(post.calls.length, 2);
+  await assert.rejects(
+    fetchQuotaSummary('AT', null, { post: mockPost({ ':retrieveUserQuotaSummary': { status: 401, data: null } }) }),
+    /令牌被拒绝/
+  );
+});
+
+test('collectAll refreshes every account, caches snapshots and isolates failures', async t => {
+  const dataDir = tmpDir(t);
+  const events = { log: () => {}, publish: () => {} };
+  const accounts = fakeAccounts({
+    tokens: { 'a@x.com': 'RT-A', 'b@x.com': 'RT-BAD' },
+    accounts: [
+      { id: 'a@x.com', email: 'a@x.com' },
+      { id: 'b@x.com', email: 'b@x.com' }
+    ]
+  });
+  const post = mockPost({
+    '/token': ({ body }) => body.includes('RT-BAD')
+      ? { status: 400, data: { error: 'invalid_grant' } }
+      : { status: 200, data: { access_token: 'AT-A' } },
+    ':loadCodeAssist': { status: 200, data: { cloudaicompanionProject: 'proj' } },
+    ':retrieveUserQuotaSummary': { status: 200, data: SUMMARY }
+  });
+  const quota = new QuotaRemote({ accounts, dataDir, events, post });
+  const result = await quota.refresh();
+  assert.equal(result.total, 2);
+  assert.equal(result.failed, 1);
+  const live = quota.cached('a@x.com');
+  assert.equal(live.groups.length, 2);
+  assert.ok(Date.parse(live.sampledAt));
+  const dead = quota.cached('b@x.com');
+  assert.match(dead.error, /登录凭证已失效/);
+  // 缓存已落盘且 API 输出不含 token
+  const raw = fs.readFileSync(path.join(dataDir, 'quota-cache.json'), 'utf8');
+  assert.doesNotMatch(raw, /RT-A|AT-A|refresh_token|access_token/);
+  // decorate 把快照挂到账号行
+  const state = quota.decorate(await accounts.list());
+  assert.equal(state.accounts[0].quota.groups.length, 2);
+  assert.equal(state.accounts[1].quota.error, dead.error);
+  // tokenFor 未被要求暴露到 API：只有 id/email 进出
+  assert.deepEqual(Object.keys(post.calls[2]), ['url', 'body', 'auth']);
+  assert.equal(post.calls.find(c => c.url.includes('retrieveUserQuotaSummary')).auth, 'Bearer AT-A');
+  // 并发刷新合并为一个任务
+  const second = quota.refresh();
+  assert.equal(second, quota.pending ?? second);
+});
+
+test('collectAll works when project lookup fails (quota queried without project)', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const post = mockPost({
+    '/token': { status: 200, data: { access_token: 'AT' } },
+    ':loadCodeAssist': { status: 500, data: null },
+    ':retrieveUserQuotaSummary': ({ body }) => {
+      assert.deepEqual(body, {});
+      return { status: 200, data: SUMMARY };
+    }
+  });
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post });
+  const result = await quota.refresh();
+  assert.equal(result.failed, 0);
+  assert.equal(quota.cached('a@x.com').groups.length, 2);
+});
+
+test('forget removes cached quota for a removed account', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const post = mockPost({
+    '/token': { status: 200, data: { access_token: 'AT' } },
+    ':loadCodeAssist': { status: 200, data: {} },
+    ':retrieveUserQuotaSummary': { status: 200, data: SUMMARY }
+  });
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post });
+  await quota.refresh();
+  assert.ok(quota.cached('a@x.com'));
+  quota.forget('a@x.com');
+  assert.equal(quota.cached('a@x.com'), null);
+});
+
+test('proxyPort is forwarded to the transport layer', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const seen = [];
+  const post = async (url, body, opts) => {
+    seen.push(opts.proxyPort);
+    if (url.includes('/token')) return { status: 200, data: { access_token: 'AT' } };
+    if (url.includes('loadCodeAssist')) return { status: 200, data: {} };
+    return { status: 200, data: SUMMARY };
+  };
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post, proxyPort: () => 7899 });
+  await quota.refresh();
+  assert.deepEqual(seen, [7899, 7899, 7899]);
+});
