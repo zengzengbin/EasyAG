@@ -543,7 +543,10 @@ function quotaSummaryText(snapshot) {
     const parts = [];
     for (const [key, label] of [['fiveHour', '5h'], ['weekly', '每周']]) {
       const win = entry[key];
-      if (!win || win.remainingFraction === null || win.remainingFraction === undefined) continue;
+      if (!win || win.remainingFraction === null || win.remainingFraction === undefined) {
+        parts.push(`${label} —`); // 接口未返回该窗口时明示，不静默隐藏
+        continue;
+      }
       const reset = win.resetAt ? `（${new Date(win.resetAt).toLocaleString()} 重置）` : '';
       parts.push(`${label} ${Math.round(win.remainingFraction * 100)}%${reset}`);
     }

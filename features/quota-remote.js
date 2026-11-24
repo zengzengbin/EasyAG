@@ -269,6 +269,44 @@ function normalizeModels(raw) {
   return list;
 }
 
+// 诊断用：只保留结构与字段名，剥掉描述/显示名等自由文本，不写 token。
+function diagShape(value, depth = 0) {
+  if (depth > 4 || value === null || value === undefined) return null;
+  if (Array.isArray(value)) return value.length ? [diagShape(value[0], depth + 1)] : [];
+  if (typeof value !== 'object') return typeof value;
+  const shape = {};
+  for (const [key, item] of Object.entries(value)) {
+    shape[key] = ['description', 'displayName', 'display_name'].includes(key) ? '…' : diagShape(item, depth + 1);
+  }
+  return shape;
+}
+
+function diagSummary(raw) {
+  const payload = responsePayload(raw);
+  return {
+    keys: Object.keys(payload || {}).slice(0, 20),
+    groups: (payload?.groups || []).slice(0, 10).map(group => ({
+      name: text(group?.displayName ?? group?.display_name, 40),
+      bucketCount: Array.isArray(group?.buckets) ? group.buckets.length : 0,
+      buckets: (group?.buckets || []).slice(0, 6).map(bucket => ({
+        keys: Object.keys(bucket || {}),
+        window: bucket?.window ?? null,
+        fraction: bucket?.remainingFraction ?? bucket?.remaining_fraction ?? null
+      }))
+    }))
+  };
+}
+
+function diagModels(raw) {
+  const models = raw?.models;
+  if (!models || typeof models !== 'object') return { keys: Object.keys(raw || {}).slice(0, 20) };
+  return Object.keys(models).slice(0, 30).map(key => ({
+    model: key,
+    quotaKeys: Object.keys(models[key]?.quotaInfo || {}),
+    fraction: models[key]?.quotaInfo?.remainingFraction ?? null
+  }));
+}
+
 // 面板只关心 2 行：Gemini、Claude/GPT（两家族共用额度池，2026-11-24 用户确认）。
 // 每行含 5 小时与每周两个窗口（取最小剩余 + 最早重置）。
 const QUOTA_FAMILIES = [
@@ -408,6 +446,16 @@ class QuotaRemote {
         const snapshot = await this.fetchFor(account.id, email);
         snapshot.sampledAt = new Date(this.now()).toISOString();
         delete snapshot.error;
+        // 结构诊断（字段名+窗口+fraction，无正文/token），一次性排障用。
+        if (snapshot.diag) {
+          try {
+            writeJson(path.join(this.dataDir, 'quota-diag.json'), {
+              ...(readJson(path.join(this.dataDir, 'quota-diag.json')) || {}),
+              [email]: { at: snapshot.sampledAt, ...snapshot.diag }
+            });
+          } catch { /* 诊断写失败无所谓 */ }
+          delete snapshot.diag;
+        }
         document.accounts[email] = snapshot;
         results.push({ email, state: 'live' });
         this.log(`账号 ${email} 额度已刷新`);
@@ -438,12 +486,17 @@ class QuotaRemote {
     catch { /* project 拿不到就无参查额度（部分账号可用） */ }
     // 两个接口互补：summary 出窗口分组（Claude/GPT），models 出按模型额度（Gemini）。
     // 任一成功即算 live；都失败才报错。
-    let summary = null, summaryError = null;
-    try { summary = normalizeQuotaSummary(await fetchQuotaSummary(accessToken, project, opts)); }
-    catch (error) { summaryError = error; }
-    const models = normalizeModels(await fetchAvailableModels(accessToken, opts).catch(() => null));
+    let summary = null, summaryError = null, diag = null;
+    try {
+      const raw = await fetchQuotaSummary(accessToken, project, opts);
+      summary = normalizeQuotaSummary(raw);
+      diag = { summary: diagSummary(raw) };
+    } catch (error) { summaryError = error; }
+    const rawModels = await fetchAvailableModels(accessToken, opts).catch(() => null);
+    const models = normalizeModels(rawModels);
+    if (diag) diag.models = diagModels(rawModels);
     if (!summary && !models.length) throw summaryError || quotaError('额度接口无响应', 'QUOTA_FAILED');
-    return { description: summary?.description || '', groups: summary?.groups || [], models };
+    return { description: summary?.description || '', groups: summary?.groups || [], models, diag };
   }
 }
 
