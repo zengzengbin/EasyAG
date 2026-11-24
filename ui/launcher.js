@@ -534,22 +534,20 @@ function renderAccounts(state) {
   }
 }
 
-// 额度展示：chip 显示最紧张的分组百分比，tooltip 列出全部窗口明细。
-// snapshot: { sampledAt, groups: [{name,buckets:[{window,remainingFraction,resetAt,disabled}]}], error }
+// 额度展示：后端把额度压成两行（Gemini、Claude/GPT 共用池），每行 5h+每周两个值。
+// chip 显示最紧张的窗口值，tooltip 每行一个家族。
+// snapshot: { sampledAt, view: [{familyLabel, fiveHour: {remainingFraction, resetAt}|null, weekly: {...}|null}], error }
 function quotaSummaryText(snapshot) {
   const lines = [];
-  for (const group of snapshot.groups || []) {
-    for (const bucket of group.buckets || []) {
-      if (bucket.disabled || bucket.remainingFraction === null || bucket.remainingFraction === undefined) continue;
-      const pct = Math.round(bucket.remainingFraction * 100);
-      const windowLabel = bucket.window === 'WEEKLY' ? '周' : bucket.window ? bucket.window : '';
-      const reset = bucket.resetAt ? ` · ${new Date(bucket.resetAt).toLocaleString()} 重置` : '';
-      lines.push(`${group.name || bucket.name || '额度'}${windowLabel ? ' · ' + windowLabel : ''}: ${pct}%${reset}`);
+  for (const entry of snapshot.view || []) {
+    const parts = [];
+    for (const [key, label] of [['fiveHour', '5h'], ['weekly', '每周']]) {
+      const win = entry[key];
+      if (!win || win.remainingFraction === null || win.remainingFraction === undefined) continue;
+      const reset = win.resetAt ? `（${new Date(win.resetAt).toLocaleString()} 重置）` : '';
+      parts.push(`${label} ${Math.round(win.remainingFraction * 100)}%${reset}`);
     }
-  }
-  for (const model of snapshot.models || []) {
-    const reset = model.resetAt ? ` · ${new Date(model.resetAt).toLocaleString()} 重置` : '';
-    lines.push(`${model.name}: ${Math.round(model.remainingFraction * 100)}%${reset}`);
+    if (parts.length) lines.push(`${entry.familyLabel}: ${parts.join(' · ')}`);
   }
   return lines;
 }
@@ -565,11 +563,9 @@ function buildQuotaChip(account) {
     chip.title = `${quota.error}（${ageText(quota.sampledAt)}前尝试）`;
     return chip;
   }
-  const fractions = (quota.groups || [])
-    .flatMap(group => group.buckets || [])
-    .filter(bucket => !bucket.disabled && bucket.remainingFraction !== null && bucket.remainingFraction !== undefined)
-    .map(bucket => bucket.remainingFraction)
-    .concat((quota.models || []).map(model => model.remainingFraction).filter(value => value !== null && value !== undefined));
+  const fractions = (quota.view || [])
+    .flatMap(entry => [entry.fiveHour?.remainingFraction, entry.weekly?.remainingFraction])
+    .filter(value => value !== null && value !== undefined);
   if (!fractions.length) {
     chip.textContent = '额度未知';
     chip.title = `已采样 ${ageText(quota.sampledAt)}前，但接口未返回可用额度`;

@@ -269,6 +269,69 @@ function normalizeModels(raw) {
   return list;
 }
 
+// 面板只关心 2 行：Gemini、Claude/GPT（两家族共用额度池，2026-11-24 用户确认）。
+// 每行含 5 小时与每周两个窗口（取最小剩余 + 最早重置）。
+const QUOTA_FAMILIES = [
+  { key: 'gemini', label: 'Gemini', pattern: /gemini|imagen|^image/i },
+  { key: 'claude-gpt', label: 'Claude/GPT', pattern: /claude|gpt|oss/i }
+];
+
+function earliestReset(a, b) {
+  if (!b) return a || null;
+  if (!a) return b;
+  const at = Date.parse(a), bt = Date.parse(b);
+  if (!Number.isFinite(bt)) return a;
+  return Number.isFinite(at) && at <= bt ? a : b;
+}
+
+function mergeFraction(entry, fraction, resetAt) {
+  if (fraction === null) return;
+  if (entry.remainingFraction === null || fraction < entry.remainingFraction) entry.remainingFraction = fraction;
+  entry.resetAt = earliestReset(entry.resetAt, resetAt);
+  entry.count++;
+}
+
+function buildQuotaView({ groups = [], models = [] } = {}) {
+  const rows = new Map();
+  const row = familyKey => {
+    if (!rows.has(familyKey)) {
+      rows.set(familyKey, {
+        family: familyKey,
+        familyLabel: QUOTA_FAMILIES.find(f => f.key === familyKey).label,
+        fiveHour: { remainingFraction: null, resetAt: null, count: 0 },
+        weekly: { remainingFraction: null, resetAt: null, count: 0 }
+      });
+    }
+    return rows.get(familyKey);
+  };
+  const familyOf = value => QUOTA_FAMILIES.find(f => f.pattern.test(value)) || null;
+  const isWeekly = value => /week/i.test(String(value || ''));
+  for (const group of groups) {
+    for (const bucket of group.buckets || []) {
+      if (bucket.disabled) continue;
+      const text = [group.name, group.description, bucket.id, bucket.name, bucket.description, bucket.window].filter(Boolean).join(' ');
+      const family = familyOf(text);
+      if (!family) continue;
+      const weekly = isWeekly(bucket.window) || (!bucket.window && isWeekly(text));
+      mergeFraction(weekly ? row(family.key).weekly : row(family.key).fiveHour, bucket.remainingFraction, bucket.resetAt);
+    }
+  }
+  for (const model of models) {
+    const family = familyOf(model.name);
+    if (!family) continue;
+    // 按模型额度没有窗口标注，视作 5 小时滚动窗口（与 Antigravity 实测一致）。
+    mergeFraction(row(family.key).fiveHour, model.remainingFraction, model.resetAt);
+  }
+  return [...rows.values()]
+    .sort((a, b) => QUOTA_FAMILIES.findIndex(f => f.key === a.family) - QUOTA_FAMILIES.findIndex(f => f.key === b.family))
+    .map(entry => ({
+      family: entry.family,
+      familyLabel: entry.familyLabel,
+      fiveHour: entry.fiveHour.count ? { remainingFraction: entry.fiveHour.remainingFraction, resetAt: entry.fiveHour.resetAt } : null,
+      weekly: entry.weekly.count ? { remainingFraction: entry.weekly.remainingFraction, resetAt: entry.weekly.resetAt } : null
+    }));
+}
+
 class QuotaRemote {
   constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null }) {
     Object.assign(this, { accounts, dataDir, events, now, post, proxyPort });
@@ -295,11 +358,13 @@ class QuotaRemote {
     if (!key) return null;
     const snapshot = this.readCache().accounts[key];
     if (!snapshot || typeof snapshot !== 'object' || typeof snapshot.sampledAt !== 'string') return null;
+    const view = buildQuotaView({
+      groups: Array.isArray(snapshot.groups) ? snapshot.groups : [],
+      models: Array.isArray(snapshot.models) ? snapshot.models : []
+    });
     return {
       sampledAt: snapshot.sampledAt,
-      description: typeof snapshot.description === 'string' ? snapshot.description : '',
-      groups: Array.isArray(snapshot.groups) ? snapshot.groups : [],
-      models: Array.isArray(snapshot.models) ? snapshot.models : [],
+      view,
       error: typeof snapshot.error === 'string' ? snapshot.error : null
     };
   }
@@ -391,6 +456,7 @@ module.exports = {
   fetchAvailableModels,
   normalizeModels,
   normalizeQuotaSummary,
+  buildQuotaView,
   normalizeBucket,
   normalizeGroup,
   finiteFraction,

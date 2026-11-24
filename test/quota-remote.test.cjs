@@ -9,6 +9,7 @@ const {
   fetchQuotaSummary,
   normalizeQuotaSummary,
   normalizeModels,
+  buildQuotaView,
   finiteFraction,
   timestampIso
 } = require('../features/quota-remote');
@@ -89,6 +90,21 @@ test('normalizeModels keeps tracked models with quota, filters untracked/empty',
   assert.equal(normalizeModels(null).length, 0);
 });
 
+test('buildQuotaView folds groups and models into 2 rows × 5h/weekly', () => {
+  const view = buildQuotaView({ groups: normalizeQuotaSummary(SUMMARY).groups, models: normalizeModels(MODELS) });
+  assert.equal(view.length, 2);
+  const gemini = view.find(e => e.family === 'gemini');
+  const shared = view.find(e => e.family === 'claude-gpt');
+  assert.equal(gemini.fiveHour.remainingFraction, 0.64); // min(0.72 group, 0.64 model)
+  assert.equal(gemini.weekly.remainingFraction, 0.31);
+  assert.equal(gemini.weekly.resetAt, '2026-11-30T00:00:00.000Z');
+  assert.equal(shared.fiveHour.remainingFraction, 0.05);  // from per-model quota
+  assert.equal(shared.weekly.remainingFraction, 0.05);    // Claude/GPT 共用一行
+  // 未知家族与空输入被过滤
+  assert.equal(buildQuotaView({ groups: [{ name: 'Other', buckets: [{ id: 'x', window: 'WEEKLY', remainingFraction: 0.1 }] }] }).length, 0);
+  assert.deepEqual(buildQuotaView({}), []);
+});
+
 test('refreshAccessToken posts form body and maps invalid_grant to a readable error', async () => {
   const post = mockPost({
     '/token': { status: 200, data: { access_token: 'AT-1', expires_in: 3600 } }
@@ -145,9 +161,8 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
   assert.equal(result.total, 2);
   assert.equal(result.failed, 1);
   const live = quota.cached('a@x.com');
-  assert.equal(live.groups.length, 2);
-  assert.equal(live.models.length, 2);
-  assert.equal(live.models[1].name, 'Gemini 3 Pro');
+  assert.equal(live.view.length, 2);
+  assert.equal(live.view.find(e => e.family === 'gemini').fiveHour.remainingFraction, 0.64);
   assert.ok(Date.parse(live.sampledAt));
   const dead = quota.cached('b@x.com');
   assert.match(dead.error, /登录凭证已失效/);
@@ -156,7 +171,7 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
   assert.doesNotMatch(raw, /RT-A|AT-A|refresh_token|access_token/);
   // decorate 把快照挂到账号行
   const state = quota.decorate(await accounts.list());
-  assert.equal(state.accounts[0].quota.groups.length, 2);
+  assert.equal(state.accounts[0].quota.view.length, 2);
   assert.equal(state.accounts[1].quota.error, dead.error);
   // tokenFor 未被要求暴露到 API：只有 id/email 进出
   assert.deepEqual(Object.keys(post.calls[2]), ['url', 'body', 'auth']);
@@ -182,8 +197,7 @@ test('collectAll works when project lookup fails (quota queried without project)
   const result = await quota.refresh();
   assert.equal(result.failed, 0);
   const snap = quota.cached('a@x.com');
-  assert.equal(snap.groups.length, 2);
-  assert.equal(snap.models.length, 2);
+  assert.equal(snap.view.length, 2);
 });
 
 test('models endpoint alone keeps the account live when summary fails', async t => {
@@ -199,8 +213,8 @@ test('models endpoint alone keeps the account live when summary fails', async t 
   const result = await quota.refresh();
   assert.equal(result.failed, 0);
   const snap = quota.cached('a@x.com');
-  assert.equal(snap.groups.length, 0);
-  assert.equal(snap.models.length, 2);
+  assert.equal(snap.view.length, 2);
+  assert.ok(snap.view.every(e => e.fiveHour && !e.weekly));
 });
 
 test('both quota endpoints failing marks the account as error', async t => {
