@@ -1230,9 +1230,10 @@ body {
   font-size: 9.5px;
   line-height: 14px;
 }
-.account-quota.quota-ok { color: var(--green); }
+.account-quota.quota-ok { color: var(--green); border-color: #3fb95044; }
 .account-quota.quota-mid { color: #c69026; border-color: #c6902644; }
 .account-quota.quota-low { color: #e16e65; border-color: #e16e6544; font-weight: 600; }
+.account-quota.quota-none { color: var(--text-dark); border-style: dashed; }
 .account-quota.quota-error { color: #e16e65; border-style: dashed; }
 .accounts-panel .account-item-actions { display: flex; gap: 1px; flex: 0 0 auto; }
 .accounts-panel .account-item-actions .account-btn {

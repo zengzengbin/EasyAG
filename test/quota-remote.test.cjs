@@ -90,6 +90,53 @@ test('normalizeModels keeps tracked models with quota, filters untracked/empty',
   assert.equal(normalizeModels(null).length, 0);
 });
 
+test('proto3 zero-omission: quotaInfo with resetTime but no remainingFraction means exhausted', () => {
+  const models = normalizeModels({ models: {
+    'gemini-dead': { displayName: 'Gemini Dead', quotaInfo: { resetTime: '2026-11-25T00:00:00Z' } },
+    'gemini-unknown': { displayName: 'No info', quotaInfo: {} },
+    'claude-dead': { displayName: 'Claude Dead', quotaInfo: { resetTime: '2026-11-25T00:00:00Z' } }
+  } });
+  assert.equal(models.length, 2); // 无 fraction 且无 resetTime 的才是"未知"被过滤
+  assert.equal(models.find(m => m.name === 'Gemini Dead').remainingFraction, 0);
+  const view = buildQuotaView({ models });
+  assert.equal(view.find(e => e.family === 'gemini').fiveHour.remainingFraction, 0);
+  assert.equal(view.find(e => e.family === 'claude-gpt').fiveHour.remainingFraction, 0);
+});
+
+test('quota requests hit daily-cloudcode endpoints, never prod', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const seen = [];
+  const post = async (url, body) => {
+    seen.push(url);
+    if (url.includes('/token')) return { status: 200, data: { access_token: 'AT' } };
+    if (url.includes('loadCodeAssist')) return { status: 200, data: { cloudaicompanionProject: 'p' } };
+    if (url.includes('retrieveUserQuotaSummary')) return { status: 200, data: SUMMARY };
+    return { status: 200, data: MODELS };
+  };
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post });
+  await quota.refresh();
+  const quotaCalls = seen.filter(u => u.includes('QuotaSummary') || u.includes('AvailableModels'));
+  assert.equal(quotaCalls.length, 2);
+  assert.ok(quotaCalls.every(u => u.startsWith('https://daily-cloudcode-pa.googleapis.com')));
+  // daily 失败时落到 sandbox，仍不碰 prod
+  const flaky = [];
+  const post2 = async (url) => {
+    flaky.push(url);
+    if (url.includes('/token')) return { status: 200, data: { access_token: 'AT' } };
+    if (url.includes('loadCodeAssist')) return { status: 200, data: {} };
+    if (url.includes('daily-cloudcode-pa.googleapis.com')) return { status: 500, data: null };
+    return { status: 200, data: SUMMARY };
+  };
+  const quota2 = new QuotaRemote({ accounts, dataDir, events: null, post: post2 });
+  await quota2.refresh();
+  const summaryCalls = flaky.filter(u => u.includes('QuotaSummary'));
+  assert.deepEqual(summaryCalls.map(u => new URL(u).hostname), [
+    'daily-cloudcode-pa.googleapis.com',
+    'daily-cloudcode-pa.sandbox.googleapis.com'
+  ]);
+});
+
 test('buildQuotaView folds groups and models into 2 rows × 5h/weekly', () => {
   const view = buildQuotaView({ groups: normalizeQuotaSummary(SUMMARY).groups, models: normalizeModels(MODELS) });
   assert.equal(view.length, 2);

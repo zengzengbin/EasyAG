@@ -472,8 +472,7 @@ function renderAccounts(state) {
       used.textContent = `最近使用 ${ageText(account.lastUsedAt)}`;
       parts.push(used);
     }
-    const quotaChip = buildQuotaChip(account);
-    if (quotaChip) parts.push(quotaChip);
+    for (const quotaChip of buildQuotaChips(account)) parts.push(quotaChip);
     if (!parts.length) {
       const saved = document.createElement('span');
       saved.className = 'account-email';
@@ -534,51 +533,52 @@ function renderAccounts(state) {
   }
 }
 
-// 额度展示：后端把额度压成两行（Gemini、Claude/GPT 共用池），每行 5h+每周两个值。
-// chip 显示最紧张的窗口值，tooltip 每行一个家族。
-// snapshot: { sampledAt, view: [{familyLabel, fiveHour: {remainingFraction, resetAt}|null, weekly: {...}|null}], error }
-function quotaSummaryText(snapshot) {
-  const lines = [];
-  for (const entry of snapshot.view || []) {
-    const parts = [];
-    for (const [key, label] of [['fiveHour', '5h'], ['weekly', '每周']]) {
-      const win = entry[key];
-      if (!win || win.remainingFraction === null || win.remainingFraction === undefined) {
-        parts.push(`${label} —`); // 接口未返回该窗口时明示，不静默隐藏
-        continue;
-      }
-      const reset = win.resetAt ? `（${new Date(win.resetAt).toLocaleString()} 重置）` : '';
-      parts.push(`${label} ${Math.round(win.remainingFraction * 100)}%${reset}`);
+// 额度展示：后端把额度压成两行（Claude/GPT 共用池、Gemini），每行 5h+每周两个值。
+// 每个家族一个 chip：显示周剩余百分比（无周窗口显示 —），悬停看 5h 与重置时间。
+// snapshot: { sampledAt, view: [{family, familyLabel, fiveHour: {remainingFraction, resetAt}|null, weekly: {...}|null}], error }
+function quotaWindowText(entry) {
+  const parts = [];
+  for (const [key, label] of [['fiveHour', '5h'], ['weekly', '每周']]) {
+    const win = entry[key];
+    if (!win || win.remainingFraction === null || win.remainingFraction === undefined) {
+      parts.push(`${label} —`); // 接口未返回该窗口时明示，不静默隐藏
+      continue;
     }
-    if (parts.length) lines.push(`${entry.familyLabel}: ${parts.join(' · ')}`);
+    const reset = win.resetAt ? `（${new Date(win.resetAt).toLocaleString()} 重置）` : '';
+    parts.push(`${label} ${Math.round(win.remainingFraction * 100)}%${reset}`);
   }
-  return lines;
+  return parts.join(' · ');
 }
 
-function buildQuotaChip(account) {
+function buildQuotaChips(account) {
   const quota = account.quota;
-  if (!quota) return null;
-  const chip = document.createElement('span');
-  chip.className = 'account-quota';
+  if (!quota) return [];
   if (quota.error) {
-    chip.classList.add('quota-error');
+    const chip = document.createElement('span');
+    chip.className = 'account-quota quota-error';
     chip.textContent = '额度获取失败';
     chip.title = `${quota.error}（${ageText(quota.sampledAt)}前尝试）`;
-    return chip;
+    return [chip];
   }
-  const fractions = (quota.view || [])
-    .flatMap(entry => [entry.fiveHour?.remainingFraction, entry.weekly?.remainingFraction])
-    .filter(value => value !== null && value !== undefined);
-  if (!fractions.length) {
+  const chips = [];
+  for (const entry of quota.view || []) {
+    const chip = document.createElement('span');
+    const weekly = entry.weekly;
+    const fraction = weekly && weekly.remainingFraction !== null && weekly.remainingFraction !== undefined
+      ? weekly.remainingFraction : null;
+    chip.textContent = `${entry.familyLabel} 周 ${fraction === null ? '—' : `${Math.round(fraction * 100)}%`}`;
+    chip.className = 'account-quota ' + (fraction === null ? 'quota-none' : fraction <= 0.2 ? 'quota-low' : fraction <= 0.5 ? 'quota-mid' : 'quota-ok');
+    chip.title = `${entry.familyLabel}: ${quotaWindowText(entry)}\n采样于 ${ageText(quota.sampledAt)}前`;
+    chips.push(chip);
+  }
+  if (!chips.length) {
+    const chip = document.createElement('span');
+    chip.className = 'account-quota';
     chip.textContent = '额度未知';
     chip.title = `已采样 ${ageText(quota.sampledAt)}前，但接口未返回可用额度`;
-    return chip;
+    chips.push(chip);
   }
-  const min = Math.min(...fractions);
-  chip.textContent = `剩余 ${Math.round(min * 100)}%`;
-  chip.classList.add(min <= 0.2 ? 'quota-low' : min <= 0.5 ? 'quota-mid' : 'quota-ok');
-  chip.title = `${quotaSummaryText(quota).join('\n') || '无明细'}\n采样于 ${ageText(quota.sampledAt)}前`;
-  return chip;
+  return chips;
 }
 
 async function refreshQuota() {

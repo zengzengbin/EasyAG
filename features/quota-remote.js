@@ -13,9 +13,22 @@ const { readJson, writeJson } = require('../core/storage');
 const OAUTH_CLIENT_ID = '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
 const OAUTH_CLIENT_SECRET = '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';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const LOAD_CODE_ASSIST_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
-const QUOTA_SUMMARY_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary';
-const FETCH_MODELS_URL = 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels';
+// 额度读数必须走 daily → sandbox，与官方推理出站一致：
+// Antigravity-Manager 实测 prod (cloudcode-pa.googleapis.com) 对同一账号返回的
+// Gemini 额度与 daily 不一致（耗尽账号报 100%），故只作 loadCodeAssist 的兜底。
+const LOAD_CODE_ASSIST_URLS = [
+  'https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist',
+  'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:loadCodeAssist',
+  'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist'
+];
+const QUOTA_SUMMARY_URLS = [
+  'https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary',
+  'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary'
+];
+const FETCH_MODELS_URLS = [
+  'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
+  'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels'
+];
 // Google 按客户端身份（User-Agent）下发不同的额度组：
 // - retrieveUserQuotaSummary 需要 hub 身份（AntigravityManager 注释：Google gates
 //   model-specific groups on hub version，verified pair = hub/2.17.0 cl=986210228）
@@ -136,26 +149,42 @@ function authHeaders(accessToken) {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
-async function fetchProjectId(accessToken, opts = {}) {
+// 依次尝试候选端点：200/401/403 都立即返回（鉴权类错误换端点无意义，
+// 403 由调用方决定是否去 project 重试）；其余非 200/网络错误换下一个端点，
+// 全部失败返回最后一个结果（含网络异常时 status 为 undefined 的兜底对象）。
+async function postWithFallback(urls, body, opts = {}, headers = {}) {
   const post = opts.post || postJson;
-  const result = await post(LOAD_CODE_ASSIST_URL, { metadata: { ideType: 'ANTIGRAVITY' } }, {
-    ...opts,
-    headers: authHeaders(accessToken)
-  });
+  let last = { status: undefined, data: null, text: '' };
+  for (const url of urls) {
+    try {
+      const result = await post(url, body, { ...opts, headers });
+      if ([200, 401, 403].includes(result.status)) return result;
+      last = result;
+    } catch (error) {
+      last = { status: undefined, data: null, text: String(error?.message || error) };
+    }
+  }
+  return last;
+}
+
+async function fetchProjectId(accessToken, opts = {}) {
+  const result = await postWithFallback(
+    LOAD_CODE_ASSIST_URLS,
+    { metadata: { ideType: 'ANTIGRAVITY' } },
+    opts,
+    authHeaders(accessToken)
+  );
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status === 403) throw quotaError('额度接口拒绝访问 (403)', 'FORBIDDEN');
-  if (result.status !== 200) throw quotaError(`项目信息获取失败 (HTTP ${result.status})`, 'PROJECT_FAILED');
+  if (result.status !== 200) throw quotaError(`项目信息获取失败 (HTTP ${result.status ?? '网络错误'})`, 'PROJECT_FAILED');
   const project = result.data?.cloudaicompanionProject;
   return typeof project === 'string' && project.trim() ? project.trim() : null;
 }
 
 async function fetchQuotaSummary(accessToken, project, opts = {}) {
-  const post = opts.post || postJson;
   const body = project ? { project } : {};
-  const result = await post(QUOTA_SUMMARY_URL, body, {
-    ...opts,
-    headers: { ...authHeaders(accessToken), 'User-Agent': opts.hubUserAgent || HUB_USER_AGENT }
-  });
+  const headers = { ...authHeaders(accessToken), 'User-Agent': opts.hubUserAgent || HUB_USER_AGENT };
+  const result = await postWithFallback(QUOTA_SUMMARY_URLS, body, opts, headers);
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status === 403) {
     // 个别账号绑定到已被拒的 project consumer：去掉 project 重试一次。
@@ -213,6 +242,15 @@ function text(value, limit) {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
 }
 
+// proto3 JSON 省略值为 0 的字段：耗尽的窗口/模型只带 resetTime、不带
+// remainingFraction。有 resetTime 而缺 fraction 时按 0 处理（参考
+// Antigravity-Manager model_quota_percentage），否则耗尽会显示成"未知"。
+function fractionOrExhausted(rawFraction, rawReset) {
+  const fraction = finiteFraction(rawFraction);
+  if (fraction !== null) return fraction;
+  return timestampIso(rawReset) ? 0 : null;
+}
+
 function normalizeBucket(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const id = text(raw.bucketId ?? raw.bucket_id, 80);
@@ -223,7 +261,7 @@ function normalizeBucket(raw) {
     name,
     description: text(raw.description, 200),
     window: text(raw.window, 40),
-    remainingFraction: finiteFraction(raw.remainingFraction ?? raw.remaining_fraction),
+    remainingFraction: fractionOrExhausted(raw.remainingFraction ?? raw.remaining_fraction, raw.resetTime ?? raw.reset_time),
     remainingAmount: finiteNumber(raw.remainingAmount ?? raw.remaining_amount),
     disabled: raw.disabled === true,
     resetAt: timestampIso(raw.resetTime ?? raw.reset_time)
@@ -252,8 +290,7 @@ function normalizeQuotaSummary(raw) {
 // fetchAvailableModels returns per-model quotaInfo (where Gemini quota lives;
 // retrieveUserQuotaSummary groups mostly cover Claude/GPT windowed buckets).
 async function fetchAvailableModels(accessToken, opts = {}) {
-  const post = opts.post || postJson;
-  const result = await post(FETCH_MODELS_URL, {}, { ...opts, headers: authHeaders(accessToken) });
+  const result = await postWithFallback(FETCH_MODELS_URLS, {}, opts, authHeaders(accessToken));
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status !== 200) return null; // 非致命：models 只是额度补充视图
   return result.data;
@@ -265,7 +302,7 @@ function normalizeModels(raw) {
   const list = [];
   for (const [key, info] of Object.entries(models)) {
     if (!/^(gemini|claude|gpt|image|imagen)/i.test(key)) continue;
-    const fraction = finiteFraction(info?.quotaInfo?.remainingFraction);
+    const fraction = fractionOrExhausted(info?.quotaInfo?.remainingFraction, info?.quotaInfo?.resetTime);
     if (fraction === null) continue;
     list.push({
       name: text(info?.displayName, 80) || text(key, 80),
@@ -315,11 +352,11 @@ function diagModels(raw) {
   }));
 }
 
-// 面板只关心 2 行：Gemini、Claude/GPT（两家族共用额度池，2026-11-24 用户确认）。
+// 面板只关心 2 行：Claude/GPT（两家族共用额度池）、Gemini（2026-11-24 用户确认）。
 // 每行含 5 小时与每周两个窗口（取最小剩余 + 最早重置）。
 const QUOTA_FAMILIES = [
-  { key: 'gemini', label: 'Gemini', pattern: /gemini|imagen|^image/i },
-  { key: 'claude-gpt', label: 'Claude/GPT', pattern: /claude|gpt|oss/i }
+  { key: 'claude-gpt', label: 'Claude/GPT', pattern: /claude|gpt|oss/i },
+  { key: 'gemini', label: 'Gemini', pattern: /gemini|imagen|^image/i }
 ];
 
 function earliestReset(a, b) {
@@ -351,15 +388,21 @@ function buildQuotaView({ groups = [], models = [] } = {}) {
     return rows.get(familyKey);
   };
   const familyOf = value => QUOTA_FAMILIES.find(f => f.pattern.test(value)) || null;
-  const isWeekly = value => /week/i.test(String(value || ''));
+  // 窗口判定先看 bucketId/window 自身（与 Antigravity-Manager 同口径：
+  // week|7d → 每周，5h|hour → 5 小时），都没标注时才回退到组合文本猜。
+  const isWeekly = (bucket, text) => {
+    const hint = `${bucket.id} ${bucket.window}`.toLowerCase();
+    if (/week|7d/.test(hint)) return true;
+    if (/5h|hour/.test(hint)) return false;
+    return bucket.window ? false : /week/i.test(text);
+  };
   for (const group of groups) {
     for (const bucket of group.buckets || []) {
       if (bucket.disabled) continue;
       const text = [group.name, group.description, bucket.id, bucket.name, bucket.description, bucket.window].filter(Boolean).join(' ');
       const family = familyOf(text);
       if (!family) continue;
-      const weekly = isWeekly(bucket.window) || (!bucket.window && isWeekly(text));
-      mergeFraction(weekly ? row(family.key).weekly : row(family.key).fiveHour, bucket.remainingFraction, bucket.resetAt);
+      mergeFraction(isWeekly(bucket, text) ? row(family.key).weekly : row(family.key).fiveHour, bucket.remainingFraction, bucket.resetAt);
     }
   }
   for (const model of models) {
