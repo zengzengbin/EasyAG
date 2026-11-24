@@ -128,10 +128,20 @@ async function refreshAccessToken(refreshToken, opts = {}) {
     refresh_token: refreshToken,
     grant_type: 'refresh_token'
   });
-  const result = await post(TOKEN_URL, params.toString(), {
-    ...opts,
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-  });
+  // 本地代理偶发握手重置：网络异常时稍候重试一次，HTTP 层错误不重复打。
+  let result = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await delay(1500);
+    try {
+      result = await post(TOKEN_URL, params.toString(), {
+        ...opts,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+      });
+      break;
+    } catch (error) {
+      if (attempt === 1) throw quotaError(`凭证刷新失败 (${error.message})`, 'REFRESH_FAILED');
+    }
+  }
   if (result.status === 200 && typeof result.data?.access_token === 'string' && result.data.access_token) {
     return result.data.access_token;
   }
@@ -149,19 +159,25 @@ function authHeaders(accessToken) {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
+function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
 // 依次尝试候选端点：200/401/403 都立即返回（鉴权类错误换端点无意义，
-// 403 由调用方决定是否去 project 重试）；其余非 200/网络错误换下一个端点，
-// 全部失败返回最后一个结果（含网络异常时 status 为 undefined 的兜底对象）。
+// 403 由调用方决定是否去 project 重试）；其余非 200/网络错误换下一个端点。
+// 整表轮完仍失败时停 1.5s 再整体重试一轮——本地代理偶发 CONNECT 被重置
+// （2026-11-24 实测三账号批量刷新时两个号 TLS 握手断），单轮易整账号误报。
 async function postWithFallback(urls, body, opts = {}, headers = {}) {
   const post = opts.post || postJson;
   let last = { status: undefined, data: null, text: '' };
-  for (const url of urls) {
-    try {
-      const result = await post(url, body, { ...opts, headers });
-      if ([200, 401, 403].includes(result.status)) return result;
-      last = result;
-    } catch (error) {
-      last = { status: undefined, data: null, text: String(error?.message || error) };
+  for (let round = 0; round < 2; round++) {
+    if (round) await delay(1500);
+    for (const url of urls) {
+      try {
+        const result = await post(url, body, { ...opts, headers });
+        if ([200, 401, 403].includes(result.status)) return result;
+        last = result;
+      } catch (error) {
+        last = { status: undefined, data: null, text: String(error?.message || error) };
+      }
     }
   }
   return last;
@@ -493,6 +509,7 @@ class QuotaRemote {
     for (const account of state.accounts || []) {
       const email = normalizeEmail(account.email);
       if (!email) continue;
+      if (results.length) await delay(600); // 账号间节流，缓解代理并发握手重置
       try {
         const snapshot = await this.fetchFor(account.id, email);
         snapshot.sampledAt = new Date(this.now()).toISOString();
