@@ -16,7 +16,12 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const LOAD_CODE_ASSIST_URL = 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist';
 const QUOTA_SUMMARY_URL = 'https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary';
 const FETCH_MODELS_URL = 'https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels';
-const USER_AGENT = 'antigravity/1.104.0 windows/amd64';
+// Google 按客户端身份（User-Agent）下发不同的额度组：
+// - retrieveUserQuotaSummary 需要 hub 身份（AntigravityManager 注释：Google gates
+//   model-specific groups on hub version，verified pair = hub/2.17.0 cl=986210228）
+// - fetchAvailableModels / loadCodeAssist 用普通 cli 身份即可
+const USER_AGENT = 'antigravity/cli/1.104.0 windows/amd64';
+const HUB_USER_AGENT = 'antigravity/hub/2.17.0 (aidev_client; os_type=windows; arch=amd64; cl=986210228)';
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const CACHE_VERSION = 1;
@@ -147,7 +152,10 @@ async function fetchProjectId(accessToken, opts = {}) {
 async function fetchQuotaSummary(accessToken, project, opts = {}) {
   const post = opts.post || postJson;
   const body = project ? { project } : {};
-  const result = await post(QUOTA_SUMMARY_URL, body, { ...opts, headers: authHeaders(accessToken) });
+  const result = await post(QUOTA_SUMMARY_URL, body, {
+    ...opts,
+    headers: { ...authHeaders(accessToken), 'User-Agent': opts.hubUserAgent || HUB_USER_AGENT }
+  });
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status === 403) {
     // 个别账号绑定到已被拒的 project consumer：去掉 project 重试一次。
