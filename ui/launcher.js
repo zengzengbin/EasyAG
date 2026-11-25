@@ -531,6 +531,7 @@ function renderAccounts(state) {
   if (state.errors?.length) {
     for (const item of state.errors) appendLog('SYSTEM', `账号档案 ${item.file} 无法读取: ${item.error}`, 'tag-alert');
   }
+  setQuotaButtonCooling(state.quotaRetryAfterMs || 0);
 }
 
 // 额度展示：后端把额度压成两行（Claude/GPT 共用池、Gemini），每行 5h+每周两个值。
@@ -581,17 +582,53 @@ function buildQuotaChips(account) {
   return chips;
 }
 
+// 后端对「刷新额度」有最小间隔（quotaRetryAfterMs 随 /api/accounts 下发）；
+// 冷却期间按钮禁用并倒计时，避免连点把内部接口打成异常频率。
+let quotaCooldownTimer = null;
+
+function setQuotaButtonCooling(ms) {
+  const btn = element('refreshQuotaBtn');
+  if (!btn) return;
+  if (quotaCooldownTimer) { clearInterval(quotaCooldownTimer); quotaCooldownTimer = null; }
+  const remain = Math.ceil((ms || 0) / 1000);
+  if (remain <= 0 || accountsBusy) {
+    btn.disabled = false;
+    btn.textContent = '刷新额度';
+    return;
+  }
+  btn.disabled = true;
+  let left = remain;
+  btn.textContent = `刷新额度（${left}s）`;
+  quotaCooldownTimer = setInterval(() => {
+    left -= 1;
+    if (left <= 0 || accountsBusy) {
+      clearInterval(quotaCooldownTimer);
+      quotaCooldownTimer = null;
+      if (!accountsBusy) { btn.disabled = false; btn.textContent = '刷新额度'; }
+      return;
+    }
+    btn.textContent = `刷新额度（${left}s）`;
+  }, 1000);
+}
+
 async function refreshQuota() {
   const btn = element('refreshQuotaBtn');
   if (accountsBusy) return;
   accountsBusy = true;
   if (btn) { btn.disabled = true; btn.textContent = '刷新中…'; }
+  let throttled = null;
   try {
     const result = await api.refreshQuota();
-    appendLog('SYSTEM', `额度刷新完成：${result.total - result.failed}/${result.total} 个账号成功`, 'tag-proxy');
+    if (result.throttled) {
+      throttled = result;
+      appendLog('SYSTEM', `额度刷新太频繁，已跳过（约 ${Math.ceil(result.retryAfterMs / 1000)}s 后可再试）`, 'tag-warn');
+    } else {
+      appendLog('SYSTEM', `额度刷新完成：${result.total - result.failed}/${result.total} 个账号成功`, 'tag-proxy');
+    }
   } catch (error) { report(error); } finally {
     accountsBusy = false;
-    if (btn) { btn.disabled = false; btn.textContent = '刷新额度'; }
+    if (throttled) setQuotaButtonCooling(throttled.retryAfterMs);
+    else if (btn) { btn.disabled = false; btn.textContent = '刷新额度'; }
   }
   // busy 释放后再刷新账号列表（quotaUpdated 事件也会触发，双保险）。
   await loadAccounts();

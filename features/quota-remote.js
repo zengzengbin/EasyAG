@@ -39,6 +39,9 @@ const REQUEST_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const CACHE_VERSION = 1;
 const CACHE_FILE = 'quota-cache.json';
+// 最小刷新间隔：额度窗口是 5h/每周的粗粒度，频繁重打内部接口只会放大
+// 与正常 IDE 形态的行为差异（封号风险），收益为零。
+const MIN_REFRESH_INTERVAL_MS = 60 * 1000;
 
 function readStreamBounded(stream, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
@@ -438,9 +441,10 @@ function buildQuotaView({ groups = [], models = [] } = {}) {
 }
 
 class QuotaRemote {
-  constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null }) {
-    Object.assign(this, { accounts, dataDir, events, now, post, proxyPort });
+  constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null, minIntervalMs = MIN_REFRESH_INTERVAL_MS }) {
+    Object.assign(this, { accounts, dataDir, events, now, post, proxyPort, minIntervalMs });
     this.pending = null;
+    this.lastRefreshAt = 0;
     this._tokenCache = new Map(); // accountId → { accessToken, expiresAt }
   }
 
@@ -479,7 +483,7 @@ class QuotaRemote {
     const accounts = Array.isArray(state?.accounts)
       ? state.accounts.map(account => ({ ...account, quota: this.cached(account.email) }))
       : [];
-    return { ...state, accounts };
+    return { ...state, accounts, quotaRetryAfterMs: this.retryAfterMs() };
   }
 
   forget(email) {
@@ -493,12 +497,26 @@ class QuotaRemote {
 
   log(message, tag = 'tag-proxy') { this.events?.log('QUOTA', message, tag); }
 
+  // 距上次刷新起点不足 minIntervalMs 时剩余多少毫秒冷却；进行中视为 0。
+  retryAfterMs() {
+    if (this.pending || this.minIntervalMs <= 0) return 0;
+    return Math.max(0, this.minIntervalMs - (this.now() - this.lastRefreshAt));
+  }
+
   // 手动刷新全部账号：逐个解密档案拿 refresh_token → 换 access_token → 查额度。
   // 结果（含错误）按邮箱写入缓存；任何一步失败只影响该账号。
+  // 距上次刷新不足 minIntervalMs 时不打网络，直接报节流（lastResult 供 UI 复读）。
   refresh() {
     if (this.pending) return this.pending;
+    const retryAfterMs = this.retryAfterMs();
+    if (retryAfterMs > 0) {
+      const last = this._lastResult || { results: [], failed: 0, total: 0 };
+      return Promise.resolve({ ok: true, throttled: true, retryAfterMs, ...last });
+    }
+    this.lastRefreshAt = this.now();
     const task = this.collectAll();
     this.pending = task;
+    task.then(result => { this._lastResult = result; }, () => {});
     task.finally(() => { if (this.pending === task) this.pending = null; });
     return task;
   }

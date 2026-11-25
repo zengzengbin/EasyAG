@@ -203,7 +203,7 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
     ':retrieveUserQuotaSummary': { status: 200, data: SUMMARY },
     ':fetchAvailableModels': { status: 200, data: MODELS }
   });
-  const quota = new QuotaRemote({ accounts, dataDir, events, post });
+  const quota = new QuotaRemote({ accounts, dataDir, events, post, minIntervalMs: 0 });
   const result = await quota.refresh();
   assert.equal(result.total, 2);
   assert.equal(result.failed, 1);
@@ -231,6 +231,38 @@ test('collectAll refreshes every account, caches snapshots and isolates failures
   const tokenCallsBefore = post.calls.filter(c => c.url.includes('/token') && c.body.includes('RT-A')).length;
   await quota.refresh();
   assert.equal(post.calls.filter(c => c.url.includes('/token') && c.body.includes('RT-A')).length, tokenCallsBefore);
+});
+
+test('refresh is throttled to minIntervalMs and reports the cooldown via decorate', async t => {
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  let now = 1_000_000;
+  const post = mockPost({
+    '/token': { status: 200, data: { access_token: 'AT' } },
+    ':loadCodeAssist': { status: 200, data: {} },
+    ':retrieveUserQuotaSummary': { status: 200, data: SUMMARY }
+  });
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post, now: () => now });
+  const first = await quota.refresh();
+  assert.equal(first.total, 1);
+  assert.ok(!first.throttled);
+  const callsAfterFirst = post.calls.length;
+  // 默认 60s 冷却：窗口内再刷不发任何网络请求，返回上一次的结果
+  now += 20_000;
+  const second = await quota.refresh();
+  assert.equal(second.throttled, true);
+  assert.equal(second.total, 1);
+  assert.ok(second.retryAfterMs > 0 && second.retryAfterMs <= 40_000);
+  assert.equal(post.calls.length, callsAfterFirst);
+  assert.equal(quota.retryAfterMs(), second.retryAfterMs);
+  const state = quota.decorate(await accounts.list());
+  assert.equal(state.quotaRetryAfterMs, second.retryAfterMs);
+  // 冷却结束后正常放行
+  now += 45_000;
+  assert.equal(quota.retryAfterMs(), 0);
+  const third = await quota.refresh();
+  assert.ok(!third.throttled);
+  assert.ok(post.calls.length > callsAfterFirst);
 });
 
 test('collectAll works when project lookup fails (quota queried without project)', async t => {
