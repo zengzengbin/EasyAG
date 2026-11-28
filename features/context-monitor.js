@@ -7,6 +7,31 @@ function tokenCount(value) {
   return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
+function signedInt(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^-?\d+$/.test(value))) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+// Protobuf ChatStartMetadata: checkpoint_index is -1 before any compaction,
+// 0 after the first (omitted by proto3 JSON while start_step_index > 0),
+// and N - 1 after the Nth compaction.
+function resolveCompactionCount(chatStart) {
+  if (!chatStart || typeof chatStart !== 'object') return null;
+  const rawCheckpoint = chatStart.checkpointIndex ?? chatStart.checkpoint_index;
+  const rawStartStep = chatStart.startStepIndex ?? chatStart.start_step_index;
+  const hasCheckpoint = rawCheckpoint !== undefined && rawCheckpoint !== null;
+  const hasStartStep = rawStartStep !== undefined && rawStartStep !== null;
+  if (!hasCheckpoint && !hasStartStep) return null;
+  const checkpoint = hasCheckpoint ? signedInt(rawCheckpoint) : null;
+  const startStep = hasStartStep ? signedInt(rawStartStep) : null;
+  if (hasCheckpoint && (checkpoint === null || checkpoint < -1 || checkpoint > 100000)) return null;
+  if (hasStartStep && (startStep === null || startStep < 0)) return null;
+  if (checkpoint === -1) return 0;
+  if (checkpoint !== null) return checkpoint + 1;
+  return startStep > 0 ? 1 : null;
+}
+
 function seconds(value) {
   if (typeof value === 'string' && /^\d+(?:\.\d+)?s$/.test(value)) value = Number(value.slice(0, -1));
   if (value && typeof value === 'object') {
@@ -87,14 +112,16 @@ function extractModelMap(status) {
 function summarizeMetadata(generators, modelMap) {
   const latestItem = generators.findLast(item => item?.chatModel);
   const latestChat = latestItem?.chatModel;
-  const rawContext = latestChat?.chatStartMetadata?.contextWindowMetadata;
+  const chatStart = latestChat?.chatStartMetadata;
+  const rawContext = chatStart?.contextWindowMetadata;
   const used = tokenCount(rawContext?.estimatedTokensUsed), capacity = tokenCount(rawContext?.maxContextTokens);
   const max = capacity > 0 ? capacity : null;
+  const compactionCount = resolveCompactionCount(chatStart);
   const fallbackModel = resolveModelName(latestChat, modelMap)
     || resolveModelName(generators.findLast(item => resolveModelName(item?.chatModel, modelMap))?.chatModel, modelMap);
   const model = fallbackModel;
   const endpointModel = resolveEndpointModel(latestItem);
-  const context = used === null ? null : { usedTokens: used, maxTokens: max, usedFraction: max ? used / max : null, model, endpointModel };
+  const context = used === null ? null : { usedTokens: used, maxTokens: max, usedFraction: max ? used / max : null, compactionCount, model, endpointModel };
   const seen = new Set();
   let speed = null;
   for (const [index, item] of generators.entries()) {
@@ -178,4 +205,4 @@ class ContextMonitor {
   }
 }
 
-module.exports = { ContextMonitor, summarizeMetadata, resolveEndpointModel, tokenCount, seconds };
+module.exports = { ContextMonitor, summarizeMetadata, resolveEndpointModel, resolveCompactionCount, tokenCount, seconds };

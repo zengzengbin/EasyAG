@@ -72,7 +72,7 @@ function fixture() {
 }
 
 const result = (conversationId = id) => ({ conversationId, state: 'live', sampledAt: Date.now(),
-  context: { usedTokens: 40000, maxTokens: 100000, usedFraction: .4, model: 'Model <not html>', endpointModel: 'gemini-3.8-flash-k' },
+  context: { usedTokens: 40000, maxTokens: 100000, usedFraction: .4, compactionCount: 0, model: 'Model <not html>', endpointModel: 'gemini-3.8-flash-k' },
   speed: { tokensPerSecond: 50, ttftSeconds: .5, basis: 'response', shortSample: false, model: 'Model <not html>', endpointModel: 'gemini-3.8-flash-k' } });
 
 test('widget has a compact context marker; speed appears only in closable details', () => {
@@ -83,7 +83,9 @@ test('widget has a compact context marker; speed appears only in closable detail
   assert.equal(f.shadow.getElementById('context-value').textContent, '40');
   assert.ok(Number(f.shadow.getElementById('context-fill').style.strokeDashoffset) > 0);
   assert.match(trigger.attrs['aria-label'], /40%/);
-  assert.doesNotMatch(f.shadow.getElementById('context-value').textContent, /tok\/s|上下文/);
+  assert.doesNotMatch(f.shadow.getElementById('context-value').textContent, /tok\/s|上下文|压缩/);
+  assert.equal(f.shadow.getElementById('compactions').textContent, '0 次');
+  assert.doesNotMatch(trigger.title, /已压缩/);
   assert.equal(f.shadow.getElementById('speed').textContent, '50.0 tok/s');
   assert.equal(f.shadow.getElementById('model').textContent, 'Model <not html>', 'Model names stay text, not HTML');
   assert.equal(f.shadow.getElementById('endpoint').textContent, 'gemini-3.8-flash-k');
@@ -157,5 +159,22 @@ test('endpoint model does not leak across a model switch when new endpoint is pe
     speed: { tokensPerSecond: 40, ttftSeconds: .4, basis: 'response', shortSample: false, model: 'Gemini 3.8 Flash', endpointModel: 'gemini-3.8-flash-k' }
   });
   assert.equal(f.shadow.getElementById('endpoint').textContent, '—');
+  assert.equal(f.shadow.getElementById('compactions').textContent, '—');
+  f.win.__easyagContext.dispose();
+});
+
+test('compaction count renders in details and hover tooltip when positive, keeping ring compact', () => {
+  const f = fixture(); f.install();
+  const compacted = result();
+  compacted.context.compactionCount = 2;
+  f.win.__easyagContext.receive(f.sent[0].requestId, compacted);
+  const trigger = f.shadow.getElementById('trigger');
+  assert.equal(f.shadow.getElementById('compactions').textContent, '2 次');
+  assert.match(trigger.title, /已压缩 2 次/);
+  assert.match(trigger.attrs['aria-label'], /已压缩 2 次/);
+  assert.equal(f.shadow.getElementById('context-value').textContent, '40');
+  f.win.location.pathname = '/c/' + nextId; f.tick();
+  assert.equal(f.shadow.getElementById('compactions').textContent, '—');
+  assert.doesNotMatch(trigger.title, /已压缩/);
   f.win.__easyagContext.dispose();
 });

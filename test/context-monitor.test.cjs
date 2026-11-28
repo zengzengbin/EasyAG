@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { once } = require('node:events');
-const { ContextMonitor, summarizeMetadata, resolveEndpointModel, seconds } = require('../features/context-monitor');
+const { ContextMonitor, summarizeMetadata, resolveEndpointModel, resolveCompactionCount, seconds } = require('../features/context-monitor');
 const { LanguageService } = require('../adapters/desktop/language-service');
 const { serverFromDiscovery, parseNetstat, parsePs, parseLsof } = require('../adapters/desktop/language-service-discovery');
 const { CdpHub } = require('../adapters/desktop/cdp');
@@ -18,6 +18,7 @@ test('context is the latest request estimate; zero, compaction and over-capacity
   const result = summarizeMetadata([chat(90), chat(20)]);
   assert.equal(result.context.usedTokens, 20);
   assert.equal(result.context.usedFraction, .2);
+  assert.equal(result.context.compactionCount, null, 'Missing checkpoint fields stay unknown');
   assert.equal(summarizeMetadata([chat(0)]).context.usedFraction, 0);
   assert.equal(summarizeMetadata([chat(120)]).context.usedFraction, 1.2);
   assert.equal(summarizeMetadata([chat(20, null)]).context.maxTokens, null);
@@ -297,4 +298,29 @@ test('endpoint model extracts Protobuf 1.19 responseModel separately from UI dis
   assert.equal(resolveEndpointModel({ chatModel: { model: 'gemini-3.8-flash-k' } }), 'gemini-3.8-flash-k');
   assert.equal(resolveEndpointModel({ chatModel: { responseModel: 'bad\nvalue' } }), null);
   assert.equal(resolveEndpointModel({ chatModel: { responseModel: '<script>' } }), null);
+});
+
+test('compaction count handles pre-compaction -1, proto3 omitted zero after first checkpoint, multi-compaction and invalid inputs', () => {
+  const withStart = startMeta => ({
+    chatModel: {
+      modelDisplayName: 'Gemini 4 Hydrogen (High)',
+      chatStartMetadata: { ...startMeta, contextWindowMetadata: { estimatedTokensUsed: 31576, maxContextTokens: 256000 } }
+    }
+  });
+  assert.equal(summarizeMetadata([withStart({ checkpointIndex: -1 })]).context.compactionCount, 0);
+  assert.equal(summarizeMetadata([withStart({ checkpointIndex: '-1', startStepIndex: 0 })]).context.compactionCount, 0);
+  // First compaction: checkpointIndex is 0, which proto3 JSON omits while startStepIndex > 0.
+  assert.equal(summarizeMetadata([withStart({ startStepIndex: 157 })]).context.compactionCount, 1);
+  assert.equal(summarizeMetadata([withStart({ checkpointIndex: 0, startStepIndex: 157 })]).context.compactionCount, 1);
+  assert.equal(summarizeMetadata([withStart({ checkpointIndex: 0 })]).context.compactionCount, 1);
+  // Subsequent compactions increment checkpointIndex (1 => 2nd compaction, 2 => 3rd).
+  assert.equal(summarizeMetadata([withStart({ checkpointIndex: 1, startStepIndex: 69 })]).context.compactionCount, 2);
+  assert.equal(summarizeMetadata([withStart({ checkpoint_index: '2', start_step_index: '120' })]).context.compactionCount, 3);
+  // Missing or ambiguous zero without checkpointIndex never invents a count.
+  assert.equal(resolveCompactionCount(null), null);
+  assert.equal(resolveCompactionCount({}), null);
+  assert.equal(resolveCompactionCount({ startStepIndex: 0 }), null);
+  for (const invalid of [{ checkpointIndex: -2 }, { checkpointIndex: 100001 }, { checkpointIndex: 'bad' }, { startStepIndex: -1 }]) {
+    assert.equal(resolveCompactionCount(invalid), null);
+  }
 });

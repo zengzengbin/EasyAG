@@ -70,20 +70,24 @@ function installContextWidget(win, doc, enabled, report, readConversationId) {
     if (!shadow) return;
     const context = data?.context, speed = data?.speed;
     const percentage = typeof context?.usedFraction === 'number' ? Math.round(context.usedFraction * 100) : null;
+    const compactions = Number.isSafeInteger(context?.compactionCount) && context.compactionCount >= 0 ? context.compactionCount : null;
+    const compactionNote = compactions > 0 ? `已压缩 ${compactions} 次` : '';
     shadow.getElementById('context-value').textContent = percentage !== null ? String(Math.min(999, percentage)) + (percentage > 999 ? '+' : '') : '—';
     shadow.getElementById('context-fill').style.strokeDashoffset = String(62.832 * (1 - Math.max(0, Math.min(1, context?.usedFraction ?? 0))));
     const resolvedEndpoint = context?.endpointModel
       || ((!context?.model || !speed?.model || context.model === speed.model) ? speed?.endpointModel : '')
       || '';
     button.setAttribute('aria-label', percentage !== null
-      ? `上下文估算 ${percentage}%${resolvedEndpoint ? '，底层模型 ' + resolvedEndpoint : ''}，点击查看详情`
+      ? `上下文估算 ${percentage}%${compactionNote ? '，' + compactionNote : ''}${resolvedEndpoint ? '，底层模型 ' + resolvedEndpoint : ''}，点击查看详情`
       : '上下文估算暂不可用，点击查看详情');
     button.dataset.tone = percentage >= 90 ? 'high' : percentage >= 75 ? 'medium' : 'normal';
     button.title = percentage !== null
-      ? `EasyAG 上下文估算 ${percentage}%${resolvedEndpoint ? ' · ' + resolvedEndpoint : ''} · 点击查看详情`
+      ? `EasyAG 上下文估算 ${percentage}%${compactionNote ? ' · ' + compactionNote : ''}${resolvedEndpoint ? ' · ' + resolvedEndpoint : ''} · 点击查看详情`
       : 'EasyAG 上下文估算暂不可用 · 点击查看详情';
     shadow.getElementById('usage').textContent = context
       ? `${compact(context.usedTokens)} / ${context.maxTokens === null ? '容量未知' : compact(context.maxTokens)} tokens` : '暂不可用';
+    const compactionsNode = shadow.getElementById('compactions');
+    if (compactionsNode) compactionsNode.textContent = compactions !== null ? `${compactions} 次` : '—';
     const domModel = typeof composer?.anchor?.textContent === 'string' ? composer.anchor.textContent.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
     const resolvedModel = context?.model || speed?.model || domModel || '—';
     shadow.getElementById('model').textContent = resolvedModel;
@@ -137,6 +141,10 @@ function installContextWidget(win, doc, enabled, report, readConversationId) {
         make("div", {},
           make("dt", {}, "占用 / 容量"),
           make("dd", {"id": "usage"})
+        ),
+        make("div", {},
+          make("dt", {}, "压缩次数"),
+          make("dd", {"id": "compactions"})
         ),
         make("div", {},
           make("dt", {}, "采样模型"),
