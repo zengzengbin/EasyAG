@@ -6,22 +6,49 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const run = promisify(execFile);
 
+function normalizeWinPath(value) {
+  return String(value).replace(/^\\\\\?\\/, '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+}
+
+function isMainTargetExecutable(executable, target) {
+  if (!executable || !target?.appExe) return false;
+  return normalizeWinPath(executable) === normalizeWinPath(target.appExe);
+}
+
 function matchesExecutable(executable, target, platform = process.platform) {
   if (!executable || !target?.appExe) return false;
   if (platform === 'win32') {
-    const normalize = value => value.replace(/^\\\\\?\\/, '').replace(/\//g, '\\').toLowerCase();
-    return normalize(executable) === normalize(target.appExe);
+    if (isMainTargetExecutable(executable, target)) return true;
+    const exe = normalizeWinPath(executable);
+    const rawDir = target.appDir || path.win32.dirname(target.appExe);
+    const resourcesPrefix = normalizeWinPath(rawDir) + '\\resources\\';
+    const baseName = exe.slice(exe.lastIndexOf('\\') + 1);
+    return exe.startsWith(resourcesPrefix) && /^language_server(?:_windows_[a-z0-9]+)?\.exe$/.test(baseName);
   }
   return executable === target.appExe || (target.appDir?.endsWith('.app')
     && executable.startsWith(target.appDir + '/Contents/'));
 }
 
+const verifiedOwnerCache = new Set();
+
 async function listTargetProcesses(target, { execute = run, platform = process.platform } = {}) {
   if (platform === 'win32') {
     const literal = target.appExe.replace(/'/g, "''");
-    const script = `$ErrorActionPreference='Stop'; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $rows=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq '${literal}' } | ForEach-Object { $owner=Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid; if ($owner.ReturnValue -ne 0) { throw 'Cannot verify process owner' }; if ($owner.Sid -eq $sid) { [PSCustomObject]@{pid=$_.ProcessId; executable=$_.ExecutablePath; created=[string]$_.CreationDate} } }); ConvertTo-Json -InputObject $rows -Compress`;
+    const rawDir = (target.appDir || path.win32.dirname(target.appExe)).replace(/[\\/]+$/, '');
+    const resLiteral = (rawDir + '\\resources\\').replace(/\//g, '\\').replace(/'/g, "''");
+    const exeName = path.win32.basename(target.appExe);
+    const wmiFilter = /^[A-Za-z0-9._ -]+$/.test(exeName)
+      ? ` -Filter "Name='${exeName}' OR Name='language_server.exe' OR Name='language_server_windows_x64.exe' OR Name='language_server_windows_arm64.exe' OR Name='language_server_windows_arm.exe'"`
+      : '';
+    const cachedLiteral = [...verifiedOwnerCache].slice(-256).map(k => `'${k.replace(/'/g, "''")}'`).join(',');
+    const script = `$ErrorActionPreference='Stop'; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $known=[System.Collections.Generic.HashSet[string]]::new([string[]]@(${cachedLiteral})); $appExe='${literal}'; $resDir='${resLiteral}'; $rows=@(Get-CimInstance Win32_Process${wmiFilter} | Where-Object { $_.ExecutablePath -eq $appExe -or ($_.ExecutablePath -like "$resDir*" -and $_.Name -match '^language_server(_windows_[a-z0-9]+)?\\.exe$') } | ForEach-Object { $created=[string]$_.CreationDate; $key="$($_.ProcessId)|$created"; if (-not $known.Contains($key)) { try { $owner=Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction Stop } catch { if (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) { throw }; return }; if ($owner.ReturnValue -ne 0) { if (-not (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue)) { return }; throw 'Cannot verify process owner' }; if ($owner.Sid -ne $sid) { return } }; [PSCustomObject]@{pid=$_.ProcessId; executable=$_.ExecutablePath; created=$created} }); ConvertTo-Json -InputObject $rows -Compress`;
     const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
-    return JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]').filter(row => row.pid !== process.pid && matchesExecutable(row.executable, target, platform));
+    const verified = JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]').filter(row => row.pid !== process.pid && matchesExecutable(row.executable, target, platform));
+    if (verifiedOwnerCache.size > 512) verifiedOwnerCache.clear();
+    for (const row of verified) {
+      if (row.pid && row.created) verifiedOwnerCache.add(`${row.pid}|${row.created}`);
+    }
+    return verified;
   }
   if (platform !== 'darwin') throw new Error('当前平台暂不支持进程清理');
   const { stdout } = await execute('ps', ['-ww', '-axo', 'pid=,uid=,lstart=,comm='], { timeout: 4000, maxBuffer: 4 * 1024 * 1024 });
@@ -35,11 +62,23 @@ async function listTargetProcesses(target, { execute = run, platform = process.p
 async function stopTarget(target, { list = listTargetProcesses, kill = process.kill, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), timeoutMs = 4000, cancelled = () => false } = {}) {
   // Only signal processes whose executable, owner and creation time were verified.
   const initial = await list(target);
+  if (!initial.length) return { ok: true, initialPids: [], remainingPids: [] };
+  const seenPids = new Set(initial.map(row => row.pid));
+  const signalledTerm = new Set();
+  const orderRows = rows => [...rows].sort((a, b) => {
+    const aMain = isMainTargetExecutable(a.executable, target);
+    const bMain = isMainTargetExecutable(b.executable, target);
+    if (aMain !== bMain) return aMain ? -1 : 1;
+    return String(a.created || '').localeCompare(String(b.created || ''));
+  });
   const signalRows = async (rows, signal) => {
+    if (!rows.length) return;
     const current = await list(target);
-    for (const row of rows) {
+    for (const row of orderRows(rows)) {
       if (cancelled()) throw new Error('清理已取消');
       if (!current.some(now => now.pid === row.pid && now.created === row.created)) continue;
+      if (signal === 'SIGTERM') signalledTerm.add(`${row.pid}:${row.created}`);
+      seenPids.add(row.pid);
       try { kill(row.pid, signal); } catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   };
@@ -48,7 +87,9 @@ async function stopTarget(target, { list = listTargetProcesses, kill = process.k
   let remaining = await list(target);
   while (remaining.length && Date.now() < deadline) {
     if (cancelled()) throw new Error('清理已取消');
-    await sleep(150);
+    const fresh = remaining.filter(row => !signalledTerm.has(`${row.pid}:${row.created}`));
+    if (fresh.length) await signalRows(fresh, 'SIGTERM');
+    else await sleep(150);
     remaining = await list(target);
   }
   if (remaining.length) {
@@ -56,7 +97,7 @@ async function stopTarget(target, { list = listTargetProcesses, kill = process.k
     await sleep(250);
     remaining = await list(target);
   }
-  return { ok: !remaining.length, initialPids: initial.map(row => row.pid), remainingPids: remaining.map(row => row.pid) };
+  return { ok: !remaining.length, initialPids: [...seenPids], remainingPids: remaining.map(row => row.pid) };
 }
 
 function canonicalTarget(target) {

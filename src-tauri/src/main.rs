@@ -39,7 +39,7 @@ fn stop_backend(backend: &Backend) {
             if let Some(mut input) = child.stdin.take() {
                 let _ = writeln!(input, "quit");
             }
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(12);
             loop {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     break;
@@ -110,6 +110,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
             }
             "quit" => {
+                hide_main_window(app);
                 stop_backend(&app.state::<Backend>());
                 app.exit(0);
             }
@@ -205,6 +206,7 @@ fn start_backend(app: &tauri::AppHandle) -> Result<u16, Box<dyn std::error::Erro
                                     }
                                 }
                                 "exit" | "quit" => {
+                                    hide_main_window(&handle);
                                     stop_backend(&handle.state::<Backend>());
                                     handle.exit(0);
                                 }
@@ -217,6 +219,7 @@ fn start_backend(app: &tauri::AppHandle) -> Result<u16, Box<dyn std::error::Erro
                         "popup" | "focus" => show_main_window(&handle),
                         "hide" | "hide_easyag" => hide_main_window(&handle),
                         "quit" | "exit" => {
+                            hide_main_window(&handle);
                             stop_backend(&handle.state::<Backend>());
                             handle.exit(0);
                         }

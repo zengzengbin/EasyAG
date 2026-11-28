@@ -7,6 +7,8 @@ class Session {
     this.phase = 'idle';
     this.child = null;
     this.closed = false;
+    this.closingPromise = null;
+    this.hadSession = false;
     this.generation = 0;
     this.activeTarget = null;
   }
@@ -71,6 +73,7 @@ class Session {
         throw new Error('启动已取消');
       }
       if (child.exitCode !== null && child.exitCode !== undefined) throw new Error(`${target.name} 启动后立即退出`);
+      this.hadSession = true;
       this.onStart({ target, pid: child.pid });
       this.change('running');
       if (target.capabilities?.cdp !== false) {
@@ -165,6 +168,7 @@ class Session {
     this.activeTarget = runningTarget;
     if (runningTarget.profile && this.cdp) this.cdp.profile = runningTarget.profile;
     if (this.cdp) this.cdp.target = runningTarget.id;
+    this.hadSession = true;
     this.onStart({ target: runningTarget, pid: null });
     this.change('running');
     if (runningTarget.capabilities?.cdp !== false) {
@@ -201,9 +205,50 @@ class Session {
   }
 
   async close(reason) {
+    if (this.closingPromise) return this.closingPromise;
+    const prevPhase = this.phase;
+    const target = this.activeTarget || this.resolveTarget();
+    const childRef = this.child;
+    const hadLiveChild = Boolean(childRef && childRef.exitCode === null);
     this.closed = true;
     this.generation++;
-    return this.finish(reason);
+    this.closingPromise = (async () => {
+      clearInterval(this.monitor);
+      let cdpTimer;
+      await Promise.race([
+        Promise.resolve(this.cdp?.stop?.()).catch(() => {}),
+        new Promise(resolve => { cdpTimer = setTimeout(resolve, 1500); })
+      ]);
+      clearTimeout(cdpTimer);
+      if (this.finishing) {
+        try { await this.finishing; } catch {}
+      }
+      const shouldStopTarget = !this.testMode
+        && prevPhase !== 'cleaning'
+        && Boolean(target?.exists && this.desktop?.stop)
+        && (hadLiveChild || this.hadSession || prevPhase === 'running' || prevPhase === 'launching'
+          || await Promise.resolve(this.desktop?.running?.(target.id)).catch(() => false));
+      if (shouldStopTarget) {
+        try {
+          const stopRes = await this.desktop.stop(target, { timeoutMs: 3000 });
+          if (stopRes?.initialPids?.length) {
+            this.events.log('SYSTEM', stopRes.ok
+              ? `退出清理: 已结束 ${stopRes.initialPids.length} 个 ${target.name} 相关进程`
+              : `退出清理: 仍有 ${stopRes.remainingPids.length} 个 ${target.name} 进程未退出`, stopRes.ok ? 'tag-proxy' : 'tag-warn');
+          }
+        } catch (error) {
+          this.events.log('SYSTEM', `退出清理异常: ${error.message}`, 'tag-warn');
+        }
+      } else if (hadLiveChild && typeof childRef.kill === 'function') {
+        try { childRef.kill(); } catch {}
+      }
+      this.child = null;
+      this.activeTarget = null;
+      this.change('idle');
+      this.events.log('SYSTEM', reason, 'tag-proxy');
+      return { ok: true };
+    })();
+    return this.closingPromise;
   }
 }
 

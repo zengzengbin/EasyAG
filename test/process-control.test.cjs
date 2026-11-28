@@ -4,10 +4,14 @@ const { matchesExecutable, listTargetProcesses, stopTarget } = require('../adapt
 const { Session } = require('../core/session');
 const { EventEmitter } = require('node:events');
 
-test('cleanup matches installation paths, not same names or neighbouring bundles', () => {
+test('cleanup matches installation paths and bundled language_server, not same names or neighbouring bundles', () => {
   const target = { appExe: 'C:\\AG\\Antigravity.exe' };
   assert.equal(matchesExecutable('c:\\ag\\Antigravity.exe', target, 'win32'), true);
+  assert.equal(matchesExecutable('C:\\AG\\resources\\bin\\language_server.exe', target, 'win32'), true);
+  assert.equal(matchesExecutable('C:\\AG\\resources\\app\\extensions\\ag\\bin\\language_server_windows_x64.exe', target, 'win32'), true);
   assert.equal(matchesExecutable('D:\\AG\\Antigravity.exe', target, 'win32'), false);
+  assert.equal(matchesExecutable('D:\\AG\\resources\\bin\\language_server.exe', target, 'win32'), false);
+  assert.equal(matchesExecutable('C:\\AG\\resources\\bin\\other_tool.exe', target, 'win32'), false);
   const mac = { appExe: '/Applications/Antigravity.app/Contents/MacOS/Antigravity', appDir: '/Applications/Antigravity.app' };
   assert.equal(matchesExecutable('/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper', mac, 'darwin'), true);
   assert.equal(matchesExecutable('/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity', mac, 'darwin'), false);
@@ -75,4 +79,50 @@ test('failed, cancelled and concurrent cleanup cannot start another AG', async (
   await session.close('test'); resolve({ ok: true });
   assert.equal((await pending).ok, false);
   assert.equal(calls.includes('spawn'), false);
+});
+
+test('stopTarget short-circuits empty list and immediately signals newly spawned child processes', async () => {
+  let emptyReads = 0;
+  const emptyRes = await stopTarget({}, { list: async () => { emptyReads++; return []; }, kill: () => assert.fail('No process to kill') });
+  assert.equal(emptyRes.ok, true);
+  assert.equal(emptyReads, 1);
+
+  const mainRow = { pid: 100, created: 't1', executable: 'C:\\AG\\Antigravity.exe' };
+  const lateSidecar = { pid: 200, created: 't2', executable: 'C:\\AG\\Antigravity.exe' };
+  const alive = new Map([[100, mainRow]]);
+  const signals = [];
+  let listCount = 0;
+  const res = await stopTarget({ appExe: 'C:\\AG\\Antigravity.exe' }, {
+    timeoutMs: 2000,
+    sleep: async () => { assert.fail('Fresh survivor must be signalled without waiting on sleep'); },
+    list: async () => {
+      listCount++;
+      // Simulate an orphan sidecar appearing right as main process dies
+      if (listCount === 3) alive.set(200, lateSidecar);
+      return [...alive.values()];
+    },
+    kill: (pid, signal) => {
+      signals.push([pid, signal]);
+      alive.delete(pid);
+    }
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(signals, [[100, 'SIGTERM'], [200, 'SIGTERM']]);
+  assert.deepEqual(res.initialPids.sort((a, b) => a - b), [100, 200]);
+});
+
+test('closing EasyAG cleans up running AG and orphaned background processes', async () => {
+  const runningSession = fixture();
+  let stopped = 0;
+  runningSession.session.onStop = () => { stopped++; };
+  assert.equal((await runningSession.session.launch()).ok, true);
+  await runningSession.session.close('原生窗口关闭');
+  assert.deepEqual(runningSession.calls, ['spawn', 'attach', 'detach', 'stop']);
+  assert.equal(stopped, 0, 'closing EasyAG must not trigger onStop log cleanup');
+
+  // Even if AG main window already exited, residual background process is cleaned on EasyAG exit
+  const orphanSession = fixture();
+  orphanSession.session.desktop.running = async () => true;
+  await orphanSession.session.close('原生窗口关闭');
+  assert.deepEqual(orphanSession.calls, ['detach', 'stop']);
 });
