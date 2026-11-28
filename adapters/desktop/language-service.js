@@ -139,11 +139,48 @@ function extractAssistantStepText(step, maxChars = 950) {
   return `${raw.slice(0, head).trim()}\n…\n${raw.slice(-tail).trim()}`;
 }
 
+function parseTimestampMs(value) {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  }
+  if (typeof value === 'object') {
+    const sec = Number(value.seconds);
+    const nanos = Number(value.nanos || 0);
+    if (Number.isFinite(sec) && sec > 0 && Number.isFinite(nanos) && nanos >= 0 && nanos < 1e9) {
+      return Math.floor(sec * 1000 + nanos / 1e6);
+    }
+  }
+  return null;
+}
+
+function extractStepFinishedAtMs(step) {
+  const meta = step?.metadata;
+  const pr = step?.plannerResponse;
+  for (const candidate of [
+    meta?.finishedGeneratingAt,
+    meta?.finished_generating_at,
+    meta?.completedAt,
+    meta?.completed_at,
+    pr?.finishedGeneratingAt,
+    pr?.completedAt,
+    meta?.updatedAt,
+    meta?.createdAt,
+    meta?.created_at
+  ]) {
+    const ms = parseTimestampMs(candidate);
+    if (ms !== null) return ms;
+  }
+  return null;
+}
+
 function summarizeRecentSteps(steps, totalSteps, cascadeIdle = true) {
   const empty = {
     idle: false,
     totalSteps,
     turnKey: null,
+    finishedAtMs: null,
     lastUserText: '',
     lastAssistantText: '',
     previousUserText: '',
@@ -201,6 +238,7 @@ function summarizeRecentSteps(steps, totalSteps, cascadeIdle = true) {
     idle: true,
     totalSteps,
     turnKey: `${totalSteps}:${marker}`,
+    finishedAtMs: extractStepFinishedAtMs(lastStep),
     lastUserText,
     lastAssistantText,
     previousUserText,
@@ -414,7 +452,7 @@ class LanguageService {
       : initialSteps.length;
     first = null;
     if (total < 0 || total > 50000) throw new Error('对话步数超出支持范围');
-    if (total === 0) return { idle: cascadeIdle, totalSteps: 0, turnKey: null, turns: [] };
+    if (total === 0) return { idle: cascadeIdle, totalSteps: 0, turnKey: null, finishedAtMs: null, turns: [] };
     let tail = initialSteps;
     let tailOffset = 0;
     if (initialSteps.length < total) {

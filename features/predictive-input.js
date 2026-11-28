@@ -16,6 +16,8 @@ const SECRET_FILE = 'predictive-secret.json';
 const REQUEST_TIMEOUT_MS = 12000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const MAX_CACHE_ENTRIES = 64;
+const MAX_SESSION_ENTRIES = 256;
+const DEFAULT_RECENT_WINDOW_MS = 2 * 60 * 1000;
 
 const SYSTEM_PROMPT = [
   '你是 AI 编程助手输入框的“下一步预测输入”引擎。请站在开发者（用户）第一视角，根据最近对话末尾内容，预测用户接下来最可能发送的一句简短跟进指令。',
@@ -185,16 +187,28 @@ function accountScope(status) {
 }
 
 class PredictiveInput {
-  constructor({ dataDir, settings, languageService, events, proxyPort = () => null, transport = postChatCompletion }) {
+  constructor({
+    dataDir,
+    settings,
+    languageService,
+    events,
+    proxyPort = () => null,
+    transport = postChatCompletion,
+    recentWindowMs = DEFAULT_RECENT_WINDOW_MS,
+    now = () => Date.now()
+  }) {
     this.secretFile = path.join(dataDir, SECRET_FILE);
     this.settings = settings;
     this.client = languageService;
     this.events = events;
     this.proxyPort = proxyPort;
     this.transport = transport;
+    this.recentWindowMs = recentWindowMs;
+    this.now = now;
     this.cache = new Map();
     this.inflight = new Map();
     this.stepWindows = new Map();
+    this.sessions = new Map();
     this.account = null;
     this.generation = 0;
   }
@@ -246,6 +260,21 @@ class PredictiveInput {
       const oldest = this.cache.keys().next().value;
       this.cache.delete(oldest);
     }
+  }
+
+  _setSession(id, entry) {
+    if (this.sessions.has(id)) this.sessions.delete(id);
+    this.sessions.set(id, entry);
+    while (this.sessions.size > MAX_SESSION_ENTRIES) {
+      const oldest = this.sessions.keys().next().value;
+      this.sessions.delete(oldest);
+    }
+  }
+
+  _isFreshReply(finishedAtMs) {
+    if (typeof finishedAtMs !== 'number' || !Number.isFinite(finishedAtMs)) return false;
+    const age = this.now() - finishedAtMs;
+    return age >= -10000 && age <= this.recentWindowMs;
   }
 
   async _callModel({ baseUrl, model, reasoningEffort = '', apiKey, messages, maxTokens }) {
@@ -326,6 +355,7 @@ class PredictiveInput {
       if (this.account && this.account !== beforeAccount) {
         this.stepWindows.clear();
         this.cache.clear();
+        this.sessions.clear();
       }
       this.account = beforeAccount;
 
@@ -337,17 +367,34 @@ class PredictiveInput {
       const turn = await this.client.recentTurn(id, controller.signal, stepWindow);
       if (generation !== this.generation) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
       if (!turn.idle || !turn.turnKey || !turn.lastAssistantText) {
+        if (!this.sessions.has(id)) {
+          this._setSession(id, { seenKey: null, staleKey: null });
+        }
         return { conversationId: id, state: 'waiting', turnKey: null, suggestion: '' };
       }
 
       if (this.cache.has(turn.turnKey)) {
         const cached = this.cache.get(turn.turnKey);
+        this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
         return {
           conversationId: id,
           state: cached ? 'ready' : 'empty',
           turnKey: turn.turnKey,
           suggestion: knownTurnKey === turn.turnKey ? cached : cached
         };
+      }
+
+      const session = this.sessions.get(id);
+      if (!session) {
+        if (!this._isFreshReply(turn.finishedAtMs)) {
+          this._setSession(id, { seenKey: turn.turnKey, staleKey: turn.turnKey });
+          return { conversationId: id, state: 'stale', turnKey: turn.turnKey, suggestion: '' };
+        }
+        this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
+      } else if (session.staleKey === turn.turnKey) {
+        return { conversationId: id, state: 'stale', turnKey: turn.turnKey, suggestion: '' };
+      } else if (session.seenKey !== turn.turnKey) {
+        this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
       }
 
       if (this.inflight.has(turn.turnKey)) {

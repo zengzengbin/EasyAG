@@ -123,6 +123,7 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
     idle: true,
     totalSteps: 4,
     turnKey: '4:msg-a',
+    finishedAtMs: Date.now(),
     lastUserText: '修一下圆环',
     lastAssistantText: '已修复，需要运行浏览器回归测试吗？',
     previousUserText: '',
@@ -202,6 +203,119 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
 
   service.clearApiKey();
   assert.equal(service.keyStatus().predictiveKeyConfigured, false);
+});
+
+test('PredictiveInput skips historical stale sessions and predicts newly finished or fresh replies', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-predictive-fresh-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const settings = createSettings(path.join(tmp, 'settings.json'));
+  settings.update({ enablePredictiveInput: true });
+
+  const OLD_ID = '22222222-2222-2222-2222-222222222222';
+  const ACTIVE_ID = '33333333-3333-3333-3333-333333333333';
+  const FRESH_ID = '44444444-4444-4444-4444-444444444444';
+  const NO_TS_OLD_ID = '55555555-5555-5555-5555-555555555555';
+  const fakeNow = 1_800_000_000_000;
+  const turns = new Map([
+    [OLD_ID, {
+      idle: true,
+      totalSteps: 10,
+      turnKey: '10:old-msg',
+      finishedAtMs: fakeNow - 10 * 60 * 1000, // 10 minutes ago
+      lastUserText: '上次的问题',
+      lastAssistantText: '上次已经解决。'
+    }],
+    [NO_TS_OLD_ID, {
+      idle: true,
+      totalSteps: 8,
+      turnKey: '8:legacy-msg',
+      finishedAtMs: null,
+      lastUserText: '历史记录',
+      lastAssistantText: '无时间戳的历史回复。'
+    }],
+    [ACTIVE_ID, {
+      idle: false,
+      totalSteps: 3,
+      turnKey: null,
+      finishedAtMs: null,
+      lastUserText: '',
+      lastAssistantText: ''
+    }],
+    [FRESH_ID, {
+      idle: true,
+      totalSteps: 6,
+      turnKey: '6:fresh-msg',
+      finishedAtMs: fakeNow - 30 * 1000, // 30s ago (within 2min window)
+      lastUserText: '改好了吗',
+      lastAssistantText: '刚刚改完，要跑测试吗？'
+    }]
+  ]);
+
+  let llmCalls = 0;
+  const service = new PredictiveInput({
+    dataDir: tmp,
+    settings,
+    now: () => fakeNow,
+    languageService: {
+      async call() { return { userStatus: { email: 'dev@example.test' } }; },
+      async recentTurn(id) { return turns.get(id); }
+    },
+    events: { log() {}, publish() {} },
+    transport: async () => {
+      llmCalls++;
+      return { status: 200, data: { choices: [{ message: { content: '好，跑一下测试' } }] }, text: '' };
+    }
+  });
+  service.setApiKey('sk-test-secret-key-9999');
+
+  // 1. Opening a 10-minute-old conversation does NOT call LLM
+  const staleRes = await service.suggest(OLD_ID);
+  assert.equal(staleRes.state, 'stale');
+  assert.equal(staleRes.turnKey, '10:old-msg');
+  assert.equal(staleRes.suggestion, '');
+  assert.equal(llmCalls, 0);
+
+  // Repeated polls on old conversation stay stale with 0 LLM calls
+  assert.equal((await service.suggest(OLD_ID, staleRes.turnKey)).state, 'stale');
+  assert.equal(llmCalls, 0);
+
+  // 2. Historical conversation without timestamp already idle on first sight also stays stale
+  assert.equal((await service.suggest(NO_TS_OLD_ID)).state, 'stale');
+  assert.equal(llmCalls, 0);
+
+  // 3. Continuing the old conversation produces a new turnKey -> immediately predicts (even without timestamp)
+  turns.set(OLD_ID, {
+    idle: true,
+    totalSteps: 12,
+    turnKey: '12:new-msg',
+    finishedAtMs: null,
+    lastUserText: '继续改',
+    lastAssistantText: '已改完，是否提交？'
+  });
+  const resumed = await service.suggest(OLD_ID, '10:old-msg');
+  assert.equal(resumed.state, 'ready');
+  assert.equal(resumed.turnKey, '12:new-msg');
+  assert.equal(llmCalls, 1);
+
+  // 4. Conversation observed while generating (waiting -> idle) predicts on completion even without timestamp
+  assert.equal((await service.suggest(ACTIVE_ID)).state, 'waiting');
+  assert.equal(llmCalls, 1);
+  turns.set(ACTIVE_ID, {
+    idle: true,
+    totalSteps: 4,
+    turnKey: '4:just-done',
+    finishedAtMs: null,
+    lastUserText: '执行构建',
+    lastAssistantText: '构建通过，需要同步吗？'
+  });
+  const finished = await service.suggest(ACTIVE_ID);
+  assert.equal(finished.state, 'ready');
+  assert.equal(llmCalls, 2);
+
+  // 5. Conversation finished 30s ago (within 2-minute fresh window) predicts on first open
+  const fresh = await service.suggest(FRESH_ID);
+  assert.equal(fresh.state, 'ready');
+  assert.equal(llmCalls, 3);
 });
 
 test('CdpHub routes predictive-suggest and predictive-insert only for verified main-frame conversations', async t => {

@@ -255,7 +255,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     } else if (result.state === 'waiting') {
       turnKey = null;
       suggestion = '';
-    } else if (result.state === 'empty' && result.turnKey) {
+    } else if ((result.state === 'empty' || result.state === 'stale') && result.turnKey) {
       turnKey = result.turnKey;
       suggestion = '';
     } else if (result.state === 'disabled' || result.state === 'unconfigured') {

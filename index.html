@@ -252,7 +252,7 @@
         <button type="button" class="modal-close-btn" data-action="dismiss-predictive" aria-label="关闭">×</button>
       </div>
       <div class="modal-body predictive-form">
-        <p class="modal-desc">仅在 AI 回复结束时截取最近 1～2 轮对话摘要调用该轻量接口，不消耗 AG 账号额度。聊天框内按 <code>Tab</code> 采纳灰字，<code>Esc</code> 忽略。</p>
+        <p class="modal-desc">仅在会话刚完成回复时截取末尾 1～2 轮摘要调用该轻量接口（翻阅历史旧会话不触发），不消耗 AG 账号额度。聊天框内按 <code>Tab</code> 采纳灰字，<code>Esc</code> 忽略。</p>
         <label class="predictive-field">
           <span class="predictive-field-label">接口地址 (OpenAI 兼容 Base URL)</span>
           <input type="text" class="predictive-input" id="predictiveUrlInput" placeholder="https://apihub.agnes-ai.com/v1" spellcheck="false">
