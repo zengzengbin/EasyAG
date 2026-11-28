@@ -1,0 +1,377 @@
+// Next-turn predictive input service via user-configured lightweight OpenAI-compatible API.
+// Security contract:
+// - API key lives exclusively in `<dataDir>/predictive-secret.json` (never in settings.json,
+//   never in /api/status responses, never in logs, and never injected into AG's DOM).
+// - Reads only bounded trailing user/assistant snippets via LanguageService.recentTurn;
+//   caches at most one prediction per completed turnKey so polling never re-bills tokens.
+const http = require('node:http');
+const https = require('node:https');
+const tls = require('node:tls');
+const path = require('node:path');
+const { readJson, writeJson } = require('../core/storage');
+const { GUID } = require('../adapters/desktop/language-service');
+
+const SECRET_FILE = 'predictive-secret.json';
+const REQUEST_TIMEOUT_MS = 12000;
+const MAX_RESPONSE_BYTES = 512 * 1024;
+const MAX_CACHE_ENTRIES = 64;
+
+const SYSTEM_PROMPT = [
+  '你是 AI 编程助手输入框的“下一步预测输入”引擎。请站在开发者（用户）第一视角，根据最近对话末尾内容，预测用户接下来最可能发送的一句简短跟进指令。',
+  '规则：',
+  '1. 若助手末尾提出了确认问题（如是否同步、运行测试、提交代码、选择方案），直接给出最自然、可直接执行的肯定答复（如“好，运行测试并同步到交付目录”）。',
+  '2. 若助手刚完成代码修改、排查或方案说明，预测最合理的下一步动作（如“运行测试验证一下”或“按这个方案开始实现”）。',
+  '3. 语言严格跟随用户最近一条消息的语言（中文对话输出中文，英文对话输出英文）。',
+  '4. 只输出预测的单行纯文本本身（4～26 个字），严禁换行、引号、书名号、Markdown 标记、前缀（如“用户：”“建议：”）或任何解释。'
+].join('\n');
+
+function maskApiKey(key) {
+  if (typeof key !== 'string' || !key.trim()) return '';
+  const clean = key.trim();
+  if (clean.length <= 8) return clean.slice(0, 2) + '••••';
+  return `${clean.slice(0, 6)}••••${clean.slice(-4)}`;
+}
+
+function normalizeEndpointUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || !baseUrl.trim()) throw new Error('未配置预测模型接口地址');
+  let parsed;
+  try { parsed = new URL(baseUrl.trim()); } catch { throw new Error('预测模型接口地址格式无效'); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('预测模型接口地址仅支持 http/https');
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = /\/chat\/completions$/i.test(cleanPath)
+    ? cleanPath
+    : `${cleanPath || ''}/chat/completions`;
+  return parsed.toString();
+}
+
+function isLoopbackHost(hostname) {
+  return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(String(hostname || '').toLowerCase());
+}
+
+function sanitizeSuggestion(raw) {
+  if (typeof raw !== 'string') return '';
+  let text = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```[\s\S]*?```/g, '')
+    .trim();
+  const firstLine = text.split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
+  text = firstLine
+    .replace(/^(?:用户|建议|预测|下一步|回复|User|Prompt|Suggestion|Next)\s*[:：]\s*/i, '')
+    .replace(/^[-*•>\d.)\s]+/, '')
+    .replace(/^["'“”‘’「」『』`]+|["'“”‘’「」『』`]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (text.length < 2) return '';
+  if (text.length > 72) text = text.slice(0, 72).trim();
+  return text;
+}
+
+function buildUserPrompt(turn) {
+  const parts = [];
+  if (turn.previousUserText || turn.previousAssistantText) {
+    if (turn.previousUserText) parts.push(`【更早用户消息】\n${turn.previousUserText}`);
+    if (turn.previousAssistantText) parts.push(`【更早助手回复摘要】\n${turn.previousAssistantText}`);
+  }
+  if (turn.lastUserText) parts.push(`【最近用户消息】\n${turn.lastUserText}`);
+  if (turn.lastAssistantText) parts.push(`【最近助手回复末尾】\n${turn.lastAssistantText}`);
+  return parts.join('\n\n');
+}
+
+function readStreamBounded(stream, maxBytes = MAX_RESPONSE_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    stream.on('data', chunk => {
+      total += chunk.length;
+      if (total > maxBytes) { stream.destroy(new Error('预测接口响应过大')); return; }
+      chunks.push(chunk);
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('error', reject);
+  });
+}
+
+function directPostJson(parsed, payload, headers, timeoutMs) {
+  const mod = parsed.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = mod.request({
+      hostname: parsed.hostname,
+      port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+      path: parsed.pathname + parsed.search,
+      method: 'POST',
+      headers,
+      timeout: timeoutMs
+    }, res => {
+      readStreamBounded(res).then(buf => {
+        const text = buf.toString('utf8');
+        let data = null;
+        try { data = JSON.parse(text); } catch { /* handled by caller */ }
+        resolve({ status: res.statusCode, data, text: text.slice(0, 300) });
+      }, reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('预测请求超时')));
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
+
+function proxyTunnelPostJson(parsed, payload, headers, timeoutMs, proxyPort) {
+  return new Promise((resolve, reject) => {
+    const connectReq = http.request({
+      hostname: '127.0.0.1',
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${parsed.hostname}:${parsed.port || 443}`,
+      timeout: Math.min(4000, timeoutMs)
+    });
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(Object.assign(new Error(`代理握手失败 (${res.statusCode})`), { proxyFailed: true }));
+        return;
+      }
+      const tlsSocket = tls.connect({ socket, servername: parsed.hostname });
+      const req = https.request({
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: parsed.pathname + parsed.search,
+        method: 'POST',
+        headers,
+        createConnection: () => tlsSocket,
+        timeout: timeoutMs
+      }, response => {
+        readStreamBounded(response).then(buf => {
+          const text = buf.toString('utf8');
+          let data = null;
+          try { data = JSON.parse(text); } catch {}
+          resolve({ status: response.statusCode, data, text: text.slice(0, 300) });
+        }, reject);
+      });
+      req.on('timeout', () => req.destroy(new Error('预测请求超时')));
+      req.on('error', reject);
+      req.end(payload);
+    });
+    connectReq.on('timeout', () => connectReq.destroy(Object.assign(new Error('本地代理连接超时'), { proxyFailed: true })));
+    connectReq.on('error', err => { err.proxyFailed = true; reject(err); });
+    connectReq.end();
+  });
+}
+
+// Supports both direct HTTP/HTTPS and local HTTP CONNECT proxy with automatic direct fallback
+// (so domestic/relay endpoints work even when the user's proxy client is closed).
+async function postChatCompletion(endpointUrl, body, { apiKey, timeoutMs = REQUEST_TIMEOUT_MS, proxyPort = null } = {}) {
+  const parsed = new URL(endpointUrl);
+  const payload = JSON.stringify(body);
+  const headers = {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(payload),
+    ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
+  };
+  if (parsed.protocol === 'https:' && proxyPort && !isLoopbackHost(parsed.hostname)) {
+    try {
+      return await proxyTunnelPostJson(parsed, payload, headers, timeoutMs, proxyPort);
+    } catch (error) {
+      if (!error?.proxyFailed) throw error;
+    }
+  }
+  return directPostJson(parsed, payload, headers, timeoutMs);
+}
+
+function accountScope(status) {
+  const user = status?.userStatus || {};
+  const id = [user.email, user.username, user.id, user.userId, user.uid].find(v => typeof v === 'string' && v.trim());
+  return id ? id.trim().toLowerCase() : null;
+}
+
+class PredictiveInput {
+  constructor({ dataDir, settings, languageService, events, proxyPort = () => null, transport = postChatCompletion }) {
+    this.secretFile = path.join(dataDir, SECRET_FILE);
+    this.settings = settings;
+    this.client = languageService;
+    this.events = events;
+    this.proxyPort = proxyPort;
+    this.transport = transport;
+    this.cache = new Map();
+    this.inflight = new Map();
+    this.stepWindows = new Map();
+    this.account = null;
+    this.generation = 0;
+  }
+
+  _readApiKey() {
+    try {
+      const data = readJson(this.secretFile, {});
+      return typeof data?.apiKey === 'string' ? data.apiKey.trim() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  keyStatus() {
+    const key = this._readApiKey();
+    return {
+      predictiveKeyConfigured: Boolean(key),
+      predictiveKeyMasked: key ? maskApiKey(key) : ''
+    };
+  }
+
+  setApiKey(apiKey) {
+    if (typeof apiKey !== 'string') throw new Error('API Key 必须是字符串');
+    const clean = apiKey.trim();
+    if (clean.length > 512) throw new Error('API Key 长度超出限制');
+    writeJson(this.secretFile, { apiKey: clean, updatedAt: new Date().toISOString() });
+    this.cache.clear();
+    return this.keyStatus();
+  }
+
+  clearApiKey() {
+    writeJson(this.secretFile, { apiKey: '', updatedAt: new Date().toISOString() });
+    this.cache.clear();
+    return this.keyStatus();
+  }
+
+  reset() {
+    this.generation++;
+    this.inflight.clear();
+    this.stepWindows.clear();
+    this.account = null;
+  }
+
+  _remember(turnKey, suggestion) {
+    if (this.cache.has(turnKey)) this.cache.delete(turnKey);
+    this.cache.set(turnKey, suggestion);
+    while (this.cache.size > MAX_CACHE_ENTRIES) {
+      const oldest = this.cache.keys().next().value;
+      this.cache.delete(oldest);
+    }
+  }
+
+  async _callModel({ baseUrl, model, apiKey, messages, maxTokens = 120 }) {
+    const endpoint = normalizeEndpointUrl(baseUrl);
+    const response = await this.transport(endpoint, {
+      model,
+      temperature: 0.25,
+      max_tokens: maxTokens,
+      messages
+    }, {
+      apiKey,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      proxyPort: this.proxyPort()
+    });
+    if (response.status !== 200) {
+      const detail = response.data?.error?.message || response.text || `HTTP ${response.status}`;
+      throw new Error(`预测模型返回错误 (${response.status}): ${String(detail).slice(0, 120)}`);
+    }
+    const raw = response.data?.choices?.[0]?.message?.content;
+    if (typeof raw !== 'string') throw new Error('预测模型返回格式不支持');
+    return sanitizeSuggestion(raw);
+  }
+
+  async testConnection(override = {}) {
+    const cfg = this.settings.get();
+    const baseUrl = (override.baseUrl !== undefined ? String(override.baseUrl) : cfg.predictiveBaseUrl).trim();
+    const model = (override.model !== undefined ? String(override.model) : cfg.predictiveModel).trim();
+    const apiKey = override.apiKey !== undefined && String(override.apiKey).trim()
+      ? String(override.apiKey).trim()
+      : this._readApiKey();
+    if (!baseUrl) return { ok: false, error: '请填写接口地址（Base URL）' };
+    if (!model) return { ok: false, error: '请填写模型名称' };
+    const started = Date.now();
+    try {
+      const sample = await this._callModel({
+        baseUrl,
+        model,
+        apiKey,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: '【最近用户消息】\n帮我把预测输入写好\n\n【最近助手回复末尾】\n已完成预测输入功能实现，需要我现在运行单元测试并同步交付目录吗？' }
+        ]
+      });
+      if (!sample) return { ok: false, error: '接口连通但未返回有效预测文本' };
+      return { ok: true, latencyMs: Date.now() - started, model, sample };
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+  }
+
+  async suggest(conversationId, knownTurnKey = '') {
+    if (!GUID.test(conversationId)) return { conversationId, state: 'unavailable', turnKey: null, suggestion: '' };
+    const id = conversationId.toLowerCase();
+    const cfg = this.settings.get();
+    if (!cfg.enablePredictiveInput) return { conversationId: id, state: 'disabled', turnKey: null, suggestion: '' };
+    const apiKey = this._readApiKey();
+    const isLocal = (() => { try { return isLoopbackHost(new URL(cfg.predictiveBaseUrl).hostname); } catch { return false; } })();
+    if (!apiKey && !isLocal) return { conversationId: id, state: 'unconfigured', turnKey: null, suggestion: '' };
+
+    const generation = this.generation;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 14000);
+    try {
+      const beforeAccount = accountScope(await this.client.call('GetUserStatus', {}, controller.signal));
+      if (!beforeAccount) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
+      if (this.account && this.account !== beforeAccount) {
+        this.stepWindows.clear();
+        this.cache.clear();
+      }
+      this.account = beforeAccount;
+
+      let stepWindow = this.stepWindows.get(id);
+      if (!stepWindow) {
+        stepWindow = {};
+        this.stepWindows.set(id, stepWindow);
+      }
+      const turn = await this.client.recentTurn(id, controller.signal, stepWindow);
+      if (generation !== this.generation) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
+      if (!turn.idle || !turn.turnKey || !turn.lastAssistantText) {
+        return { conversationId: id, state: 'waiting', turnKey: null, suggestion: '' };
+      }
+
+      if (this.cache.has(turn.turnKey)) {
+        const cached = this.cache.get(turn.turnKey);
+        return {
+          conversationId: id,
+          state: cached ? 'ready' : 'empty',
+          turnKey: turn.turnKey,
+          suggestion: knownTurnKey === turn.turnKey ? cached : cached
+        };
+      }
+
+      if (this.inflight.has(turn.turnKey)) {
+        const suggestion = await this.inflight.get(turn.turnKey);
+        return { conversationId: id, state: suggestion ? 'ready' : 'empty', turnKey: turn.turnKey, suggestion };
+      }
+
+      const task = this._callModel({
+        baseUrl: cfg.predictiveBaseUrl,
+        model: cfg.predictiveModel,
+        apiKey,
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT },
+          { role: 'user', content: buildUserPrompt(turn) }
+        ]
+      });
+      this.inflight.set(turn.turnKey, task);
+      let suggestion = '';
+      try {
+        suggestion = await task;
+      } finally {
+        if (this.inflight.get(turn.turnKey) === task) this.inflight.delete(turn.turnKey);
+      }
+      if (generation !== this.generation) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
+      this._remember(turn.turnKey, suggestion);
+      return { conversationId: id, state: suggestion ? 'ready' : 'empty', turnKey: turn.turnKey, suggestion };
+    } catch {
+      return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+}
+
+module.exports = {
+  PredictiveInput,
+  maskApiKey,
+  normalizeEndpointUrl,
+  sanitizeSuggestion,
+  buildUserPrompt
+};

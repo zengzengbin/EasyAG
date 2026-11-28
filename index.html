@@ -134,6 +134,19 @@
             <span class="slider"></span>
           </label>
         </div>
+        <div class="system-row" id="predictiveInputRow">
+          <div class="system-label">
+            <span class="system-name">AG 聊天预测输入</span>
+            <span class="system-note" id="predictiveStatusBadge">agnes-3.0-flash · Tab 采纳</span>
+          </div>
+          <div class="system-controls">
+            <button type="button" class="quick-tag config-tag" id="predictiveConfigBtn" data-action="open-predictive-modal" title="配置预测输入所用的轻量模型接口地址、模型名与 API Key">设置</button>
+            <label class="switch" title="AI 回复完成后在空闲聊天框生成浅灰色预测提示词，按 Tab 键一键采纳，Esc 忽略">
+              <input type="checkbox" id="predictiveInputToggle" aria-label="AG 聊天预测输入">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
         <div class="system-row">
           <div class="system-label">
             <span class="system-name">AG 日志自动清理</span>
@@ -230,6 +243,40 @@
         <button type="button" class="btn-modal-cancel" data-action="dismiss-account">取消</button>
         <button type="button" class="btn-path-action btn-save" data-action="finish-add-account" id="finishAddAccountBtn">完成添加</button>
       </div></div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="predictiveModal" style="display:none;">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="predictiveModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="predictiveModalTitle">预测输入模型设置</div>
+        <button type="button" class="modal-close-btn" data-action="dismiss-predictive" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body predictive-form">
+        <p class="modal-desc">仅在 AI 回复结束时截取最近 1～2 轮对话摘要调用该轻量接口，不消耗 AG 账号额度。聊天框内按 <code>Tab</code> 采纳灰字，<code>Esc</code> 忽略。</p>
+        <label class="predictive-field">
+          <span class="predictive-field-label">接口地址 (OpenAI 兼容 Base URL)</span>
+          <input type="text" class="predictive-input" id="predictiveUrlInput" placeholder="https://apihub.agnes-ai.com/v1" spellcheck="false">
+        </label>
+        <label class="predictive-field">
+          <span class="predictive-field-label">模型名称 (Model)</span>
+          <input type="text" class="predictive-input" id="predictiveModelInput" placeholder="agnes-3.0-flash" spellcheck="false">
+        </label>
+        <label class="predictive-field">
+          <span class="predictive-field-head">
+            <span class="predictive-field-label">API Key（仅加密前本机独立存储，不入源码/页面）</span>
+            <button type="button" class="clean-btn" id="clearPredictiveKeyBtn" data-action="clear-predictive-key" style="display:none;">清空密钥</button>
+          </span>
+          <input type="password" class="predictive-input" id="predictiveKeyInput" placeholder="输入 sk-... 密钥" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="modal-error-tip" id="predictiveModalTip" style="display:none;"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-path-action btn-browse" data-action="test-predictive" id="testPredictiveBtn">测试连接</button>
+        <div class="modal-foot-right">
+          <button type="button" class="btn-modal-cancel" data-action="dismiss-predictive" id="cancelPredictiveBtn">取消</button>
+          <button type="button" class="btn-path-action btn-save" data-action="save-predictive" id="savePredictiveBtn">保存配置</button>
+        </div>
+      </div>
     </div>
   </div>
   <script type="module" src="/ui/launcher.js"></script>

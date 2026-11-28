@@ -10,6 +10,7 @@ const { once } = require('node:events');
 const { CdpConnection } = require('../adapters/desktop/cdp');
 const { waitForBrowserPage } = require('./browser-ready.cjs');
 const { installContextWidget } = require('../features/context-widget');
+const { installPredictiveWidget } = require('../features/predictive-widget');
 const { currentConversationId } = require('../features/conversation-context');
 const id = '11111111-1111-1111-1111-111111111111';
 const otherId = '22222222-2222-2222-2222-222222222222';
@@ -23,14 +24,21 @@ async function main() {
   const html = `<!doctype html><html><head>${ide ? '<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for &apos;script&apos;; trusted-types &apos;none&apos;">' : ''}<style>
     body{background:#202124;color:#eee;font:13px system-ui;padding:40px;margin:0}
     .composer{width:min(650px,100%);border:1px solid #555;padding:10px;box-sizing:border-box}
-    [contenteditable]{height:80px;background:transparent}#actions{display:flex;flex-direction:row;align-items:center;gap:6px;height:32px}
+    .editor-wrap{position:relative;width:100%}
+    [contenteditable]{height:80px;padding:8px;background:transparent;outline:none}
+    #native-placeholder{pointer-events:none;position:absolute;left:8px;top:8px;margin:0;opacity:.6}
+    #actions{display:flex;flex-direction:row;align-items:center;gap:6px;height:32px}
     button{white-space:nowrap;background:#333;color:#eee;border:1px solid #555;padding:5px}#send{margin-left:auto}
-  </style></head><body><div class="antigravity-agent-side-panel"><div class="composer" id="${ide ? 'antigravity.agentSidePanelInputBox' : 'composer'}"><div contenteditable="true" role="textbox">Synthetic host; no real conversation.</div>
+  </style></head><body><div class="antigravity-agent-side-panel"><div class="composer" id="${ide ? 'antigravity.agentSidePanelInputBox' : 'composer'}"><div class="editor-wrap"><div id="editor" contenteditable="true" role="combobox" aria-expanded="false">Synthetic host; no real conversation.</div><p id="native-placeholder">输入任何内容</p></div>
   <div id="actions"><button data-testid="model-selector-trigger">Model selection</button><button id="send">Send</button></div></div></div>
-  <script>window.calls=[];window.sample=(event)=>({conversationId:event.conversationId,state:'live',sampledAt:Date.now(),context:{usedTokens:110000,maxTokens:256000,usedFraction:110000/256000,compactionCount:1,model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'},speed:{tokensPerSecond:52,ttftSeconds:0.7,basis:'response',model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'}});
+  <script>window.calls=[];window.predTurn='1:m1';window.predText='运行测试并同步到交付目录';
+  window.sample=(event)=>({conversationId:event.conversationId,state:'live',sampledAt:Date.now(),context:{usedTokens:110000,maxTokens:256000,usedFraction:110000/256000,compactionCount:1,model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'},speed:{tokensPerSecond:52,ttftSeconds:0.7,basis:'response',model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'}});
   window.ideOwner={props:{cascadeId:'${id}'}};
   if (${ide}) document.querySelector('.antigravity-agent-side-panel').__k={__k:[{__e:document.getElementById('antigravity.agentSidePanelInputBox'),__:ideOwner}]};
-  (${installContextWidget.toString()})(window,document,true,event=>{calls.push(event);queueMicrotask(()=>window.__easyagContext?.receive(event.requestId,sample(event)));},${ide ? `(win,doc)=>(${currentConversationId.toString()})(win,doc,'ide')` : 'undefined'});</script></body></html>`;
+  const bridge=event=>{calls.push(event);if(event.type==='context-metrics')queueMicrotask(()=>window.__easyagContext?.receive(event.requestId,sample(event)));if(event.type==='predictive-suggest')queueMicrotask(()=>window.__easyagPredictive?.receive(event.requestId,{conversationId:event.conversationId,state:'ready',turnKey:window.predTurn,suggestion:window.predText}));};
+  const readCid=${ide ? `(win,doc)=>(${currentConversationId.toString()})(win,doc,'ide')` : 'undefined'};
+  (${installContextWidget.toString()})(window,document,true,bridge,readCid);
+  (${installPredictiveWidget.toString()})(window,document,true,bridge,readCid);</script></body></html>`;
   const server = http.createServer((_, response) => { response.setHeader('Content-Type', 'text/html; charset=utf-8'); response.end(html); });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const browser = spawn(executable, ['--headless=new', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
@@ -95,7 +103,48 @@ async function main() {
     await evaluate(`(${installContextWidget.toString()})(window,document,false,()=>{})`);
     assert.equal(await evaluate("Boolean(document.getElementById('easyag-context-monitor'))"), false);
     assert.equal(await evaluate(nativeHit), true);
-    console.log(`PASS: ${ide ? 'IDE Trusted Types and same-URL switching' : 'desktop routing'}, context ring, details, close/reopen, Escape/outside click, narrow recovery, native hit targets and cleanup`);
+    // Predictive ghost-text widget assertions: non-empty hidden, empty visible + placeholder coordination,
+    // native menu yield, Tab acceptance into contenteditable, Escape dismissal, and clean disposal.
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Non-empty editor hides ghost text');
+    await evaluate("document.getElementById('editor').textContent = ''");
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.hidden === false")) break;
+      await sleep(100);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').shadowRoot.getElementById('ghost-text').textContent"), '运行测试并同步到交付目录');
+    assert.equal(await evaluate("document.getElementById('native-placeholder').style.visibility"), 'hidden');
+    assert.equal(await evaluate("(()=>{const e=document.getElementById('editor'),r=e.getBoundingClientRect();return document.elementFromPoint(r.left+20,r.top+16)===e;})()"), true, 'Ghost overlay never blocks editor pointer hit');
+    await evaluate("document.getElementById('editor').setAttribute('aria-expanded','true')");
+    await sleep(150);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Native @ or / popup hides ghost text');
+    assert.equal(await evaluate("document.getElementById('native-placeholder').style.visibility"), '');
+    await evaluate("document.getElementById('editor').setAttribute('aria-expanded','false')");
+    await sleep(150);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false);
+    await evaluate("document.getElementById('editor').focus()");
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await sleep(100);
+    assert.equal(await evaluate("document.getElementById('editor').textContent"), '运行测试并同步到交付目录');
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true);
+    assert.equal(await evaluate("document.getElementById('native-placeholder').style.visibility"), '');
+    // New turn + Escape dismissal
+    await evaluate("window.predTurn='2:m2';window.predText='提交当前改动';document.getElementById('editor').textContent=''");
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.shadowRoot?.getElementById('ghost-text')?.textContent === '提交当前改动' && !document.getElementById('easyag-predictive-input').hidden")) break;
+      await sleep(120);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false);
+    await evaluate("document.getElementById('editor').focus()");
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(100);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true);
+    assert.equal(await evaluate("document.getElementById('native-placeholder').style.visibility"), '');
+    await evaluate(`(${installPredictiveWidget.toString()})(window,document,false,()=>{})`);
+    assert.equal(await evaluate("Boolean(document.getElementById('easyag-predictive-input'))"), false);
+    console.log(`PASS: ${ide ? 'IDE Trusted Types and same-URL switching' : 'desktop routing'}, context ring, details, close/reopen, Escape/outside click, narrow recovery, native hit targets, predictive ghost text + Tab/Escape and cleanup`);
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch { /* Browser may already be closed. */ } socket.close(); }
     if (browser.exitCode === null) browser.kill();

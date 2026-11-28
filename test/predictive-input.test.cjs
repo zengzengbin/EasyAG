@@ -1,0 +1,246 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { once } = require('node:events');
+const WebSocket = require('ws');
+const { createSettings } = require('../core/settings');
+const { LanguageService } = require('../adapters/desktop/language-service');
+const { CdpHub } = require('../adapters/desktop/cdp');
+const {
+  PredictiveInput,
+  maskApiKey,
+  normalizeEndpointUrl,
+  sanitizeSuggestion
+} = require('../features/predictive-input');
+
+const CID = '11111111-1111-1111-1111-111111111111';
+
+test('normalizeEndpointUrl and sanitizeSuggestion clean model outputs and validate endpoints', () => {
+  assert.equal(normalizeEndpointUrl('https://apihub.agnes-ai.com/v1'), 'https://apihub.agnes-ai.com/v1/chat/completions');
+  assert.equal(normalizeEndpointUrl('https://apihub.agnes-ai.com/v1/'), 'https://apihub.agnes-ai.com/v1/chat/completions');
+  assert.equal(normalizeEndpointUrl('http://127.0.0.1:11434/v1/chat/completions'), 'http://127.0.0.1:11434/v1/chat/completions');
+  assert.throws(() => normalizeEndpointUrl('ftp://invalid.example/v1'));
+
+  assert.equal(sanitizeSuggestion('<think>推理过程</think>\n"运行测试并同步到交付目录"'), '运行测试并同步到交付目录');
+  assert.equal(sanitizeSuggestion('用户：「好，按方案 A 继续」\n第二行解释'), '好，按方案 A 继续');
+  assert.equal(sanitizeSuggestion('`npm test`'), 'npm test');
+  assert.equal(sanitizeSuggestion('a'), '');
+  assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-123••••cdef');
+});
+
+test('LanguageService.recentTurn incrementally pages trailing steps and rejects mid-turn tool steps', async t => {
+  const rpcCalls = [];
+  let state = {
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    steps: [
+      {
+        type: 'CORTEX_STEP_TYPE_USER_INPUT',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { executionId: 'u-1' },
+        userInput: { items: [{ text: '<USER_REQUEST>\n帮我写好日志清理\n</USER_REQUEST>\n<ADDITIONAL_METADATA>now</ADDITIONAL_METADATA>' }] }
+      },
+      {
+        type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+        status: 'CORTEX_STEP_STATUS_DONE',
+        metadata: { executionId: 'p-1' },
+        plannerResponse: { messageId: 'msg-1', response: '日志清理已完成，需要同步到交付目录吗？' }
+      }
+    ]
+  };
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const body = raw ? JSON.parse(raw) : {};
+    rpcCalls.push({ path: req.url, body });
+    if (req.url.endsWith('/GetUserStatus')) {
+      res.end(JSON.stringify({ userStatus: { email: 'dev@example.test' } }));
+    } else if (req.url.endsWith('/GetCascadeTrajectory')) {
+      res.end(JSON.stringify({
+        status: state.status,
+        numTotalSteps: state.steps.length,
+        trajectory: { cascadeId: CID, steps: state.steps }
+      }));
+    } else if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+      const offset = Number(body.stepOffset || 0);
+      const slice = state.steps.slice(offset);
+      res.end(JSON.stringify(slice.length ? { steps: slice } : {}));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  const ls = new LanguageService({ profile: 'unused', processes: async () => [], readLog: async () => '' });
+  ls.server = { pid: 9, port: server.address().port, csrf: 'tok-1234567890abcdef' };
+  ls.discoveredAt = Date.now();
+
+  const win = {};
+  const first = await ls.recentTurn(CID, undefined, win);
+  assert.equal(first.idle, true);
+  assert.equal(first.turnKey, '2:msg-1');
+  assert.equal(first.lastUserText, '帮我写好日志清理');
+  assert.equal(first.lastAssistantText, '日志清理已完成，需要同步到交付目录吗？');
+  assert.equal(rpcCalls.filter(c => c.path.endsWith('/GetCascadeTrajectory')).length, 1);
+
+  // Mid-turn tool call added: warm incremental tailSteps runs without GetCascadeTrajectory, and reports idle=false.
+  state.steps.push(
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { executionId: 'u-2' }, userInput: { items: [{ text: '同步吧' }] } },
+    { type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_DONE', metadata: { executionId: 'cmd-1' } }
+  );
+  const mid = await ls.recentTurn(CID, undefined, win);
+  assert.equal(mid.idle, false, 'Trailing tool step without final planner response must not trigger prediction');
+  assert.equal(rpcCalls.filter(c => c.path.endsWith('/GetCascadeTrajectory')).length, 1, 'Steady-state uses GetCascadeTrajectorySteps');
+
+  // Turn completes with final planner response: idle=true with new turnKey.
+  state.steps.push({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: { executionId: 'p-2' },
+    plannerResponse: { messageId: 'msg-2', response: '已同步到交付目录并通过全部测试。' }
+  });
+  const done = await ls.recentTurn(CID, undefined, win);
+  assert.equal(done.idle, true);
+  assert.equal(done.turnKey, '5:msg-2');
+  assert.equal(done.lastUserText, '同步吧');
+  assert.equal(done.previousUserText, '帮我写好日志清理');
+});
+
+test('PredictiveInput stores secret separately, caches per turnKey, and isolates account changes', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-predictive-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const settings = createSettings(path.join(tmp, 'settings.json'));
+  settings.update({
+    enablePredictiveInput: true,
+    predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
+    predictiveModel: 'agnes-3.0-flash'
+  });
+
+  let currentEmail = 'one@example.test';
+  let currentTurn = {
+    idle: true,
+    totalSteps: 4,
+    turnKey: '4:msg-a',
+    lastUserText: '修一下圆环',
+    lastAssistantText: '已修复，需要运行浏览器回归测试吗？',
+    previousUserText: '',
+    previousAssistantText: ''
+  };
+  const fakeLs = {
+    async call(method) {
+      assert.equal(method, 'GetUserStatus');
+      return { userStatus: { email: currentEmail } };
+    },
+    async recentTurn() {
+      return currentTurn;
+    }
+  };
+
+  let llmCalls = 0;
+  const service = new PredictiveInput({
+    dataDir: tmp,
+    settings,
+    languageService: fakeLs,
+    events: { log() {}, publish() {} },
+    transport: async (endpoint, body, opts) => {
+      llmCalls++;
+      assert.equal(endpoint, 'https://apihub.agnes-ai.com/v1/chat/completions');
+      assert.equal(body.model, 'agnes-3.0-flash');
+      assert.equal(opts.apiKey, 'sk-test-secret-key-9999');
+      return {
+        status: 200,
+        data: { choices: [{ message: { content: '好，运行浏览器回归测试' } }] },
+        text: ''
+      };
+    }
+  });
+
+  // Unconfigured before setting key
+  assert.equal((await service.suggest(CID)).state, 'unconfigured');
+  assert.equal(llmCalls, 0);
+
+  const status = service.setApiKey('sk-test-secret-key-9999');
+  assert.equal(status.predictiveKeyConfigured, true);
+  assert.equal(status.predictiveKeyMasked, 'sk-tes••••9999');
+  assert.equal(JSON.stringify(settings.get()).includes('sk-test-secret-key-9999'), false, 'API key never enters settings.json');
+
+  const first = await service.suggest(CID);
+  assert.equal(first.state, 'ready');
+  assert.equal(first.suggestion, '好，运行浏览器回归测试');
+  assert.equal(llmCalls, 1);
+
+  // Repeated polls on same turn hit cache with zero extra LLM requests
+  const second = await service.suggest(CID, first.turnKey);
+  assert.equal(second.state, 'ready');
+  assert.equal(second.suggestion, '好，运行浏览器回归测试');
+  assert.equal(llmCalls, 1);
+
+  // Account change clears cache
+  currentEmail = 'two@example.test';
+  await service.suggest(CID);
+  assert.equal(llmCalls, 2);
+
+  const connTest = await service.testConnection();
+  assert.equal(connTest.ok, true);
+  assert.equal(connTest.sample, '好，运行浏览器回归测试');
+
+  service.clearApiKey();
+  assert.equal(service.keyStatus().predictiveKeyConfigured, false);
+});
+
+test('CdpHub routes predictive-suggest and predictive-insert only for verified main-frame conversations', async t => {
+  const server = new WebSocket.Server({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const inserted = [];
+  const received = [];
+  let current;
+  const pageUrl = `http://127.0.0.1:${server.address().port}/c/${CID}`;
+  server.on('connection', socket => {
+    current = socket;
+    socket.on('message', raw => {
+      const req = JSON.parse(raw);
+      let result = {};
+      if (req.method === 'Page.getFrameTree') result = { frameTree: { frame: { id: 'main' } } };
+      if (req.method === 'Runtime.enable') {
+        socket.send(JSON.stringify({ method: 'Runtime.executionContextCreated', params: { context: { id: 3, auxData: { isDefault: true, frameId: 'main' } } } }));
+      }
+      if (req.method === 'Page.addScriptToEvaluateOnNewDocument') result = { identifier: 'pred-1' };
+      if (req.method === 'Runtime.evaluate' && req.params.expression.startsWith('({ href:')) {
+        result = { result: { value: { href: pageUrl, conversationId: CID, csrf: 'csrf_token_valid_123456' } } };
+      } else if (req.method === 'Runtime.evaluate' && req.params.expression.includes('__easyagPredictive')) {
+        received.push(req.params.expression);
+      }
+      if (req.method === 'Input.insertText') inserted.push(req.params.text);
+      socket.send(JSON.stringify({ id: req.id, result }));
+    });
+  });
+  const target = { type: 'page', url: pageUrl, webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/page` };
+  const hub = new CdpHub({
+    source: () => 'void 0',
+    onPredict: async id => ({ conversationId: id, state: 'ready', turnKey: '2:m1', suggestion: '提交当前修改' }),
+    discover: async () => [target]
+  });
+  t.after(async () => {
+    await hub.stop();
+    for (const s of server.clients) s.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+  hub.running = true;
+  await hub.tick();
+
+  const emit = (ctx, payload) => current.send(JSON.stringify({
+    method: 'Runtime.bindingCalled',
+    params: { name: hub.binding, executionContextId: ctx, payload: JSON.stringify(payload) }
+  }));
+
+  emit(99, { type: 'predictive-suggest', requestId: '1', conversationId: CID }); // untrusted context ignored
+  emit(3, { type: 'predictive-suggest', requestId: '2', conversationId: CID });
+  emit(3, { type: 'predictive-insert', conversationId: CID, text: '提交当前修改' });
+  await new Promise(r => setTimeout(r, 50));
+
+  assert.equal(received.length, 1);
+  assert.match(received[0], /提交当前修改/);
+  assert.deepEqual(inserted, ['提交当前修改']);
+});

@@ -81,8 +81,24 @@ test('Settings validate values and lock port only while running', () => {
   assert.throws(() => normalizeSettings({ enableContextMonitor: 'true' }));
   assert.throws(() => normalizeSettings({ enableProxy: 'true' }));
   assert.throws(() => normalizeSettings({ enableLogCleanup: 'true' }));
+  assert.throws(() => normalizeSettings({ enablePredictiveInput: 'true' }));
+  assert.throws(() => normalizeSettings({ predictiveBaseUrl: 'ftp://bad.example' }));
+  assert.throws(() => normalizeSettings({ predictiveModel: 123 }));
   const normalized = normalizeSettings({ port: 7897, enableI18n: false, enableContextMonitor: true });
-  assert.deepEqual(normalized, { port: 7897, enableI18n: false, enableContextMonitor: true, enableProxy: true, enableLogCleanup: true, targetApp: 'auto', customHubPath: '', customIdePath: '' });
+  assert.deepEqual(normalized, {
+    port: 7897,
+    enableI18n: false,
+    enableContextMonitor: true,
+    enableProxy: true,
+    enableLogCleanup: true,
+    enablePredictiveInput: false,
+    predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
+    predictiveModel: 'agnes-3.0-flash',
+    targetApp: 'auto',
+    customHubPath: '',
+    customIdePath: ''
+  });
+  assert.doesNotThrow(() => assertLaunchSettingsMutable({ enablePredictiveInput: true, predictiveModel: 'custom-flash' }, normalized, 'running'));
   assert.throws(() => normalizeSettings({ customHubPath: 123 }));
   assert.throws(() => normalizeSettings({ customIdePath: true }));
   assert.throws(() => assertLaunchSettingsMutable({ customHubPath: 'D:\\custom' }, normalized, 'running'));

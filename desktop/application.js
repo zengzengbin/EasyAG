@@ -14,6 +14,7 @@ const { createHost } = require('./host');
 const { createApi } = require('./api');
 const { LanguageService } = require('../adapters/desktop/language-service');
 const { ContextMonitor } = require('../features/context-monitor');
+const { PredictiveInput } = require('../features/predictive-input');
 const { QuotaRemote } = require('../features/quota-remote');
 const { LogCleanup } = require('../features/log-cleanup');
 
@@ -28,6 +29,13 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   // 经此回调供给统计客户端（闭包惰性求值，metrics 触发时 cdp 已初始化）。
   const languageService = new LanguageService({ profile: desktop.profile, getCsrf: () => cdp.sessionCsrf });
   const contextMonitor = new ContextMonitor(languageService);
+  const predictiveInput = new PredictiveInput({
+    dataDir,
+    settings,
+    languageService,
+    events,
+    proxyPort: () => settings.get().enableProxy ? settings.get().port : null
+  });
   const accounts = new Accounts({ dataDir, events });
   // 额度直连 Google（用户手动触发）：开启免 TUN 代理时经本地代理端口走 CONNECT 隧道。
   const quotaRemote = new QuotaRemote({
@@ -45,7 +53,9 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     source: (binding, target) => rendererSource(dictionary, settings.get(), binding, target),
     onMetrics: id => settings.get().enableContextMonitor && session?.phase === 'running' && !testMode
       ? contextMonitor.sample(id) : Promise.resolve({ conversationId: id, state: 'unavailable', context: null, speed: null }),
-    onStop: () => { contextMonitor.reset(); },
+    onPredict: (id, knownTurnKey) => settings.get().enablePredictiveInput && session?.phase === 'running' && !testMode
+      ? predictiveInput.suggest(id, knownTurnKey) : Promise.resolve({ conversationId: id, state: 'disabled', turnKey: null, suggestion: '' }),
+    onStop: () => { contextMonitor.reset(); predictiveInput.reset(); },
     onStatus: status => {
       const key = JSON.stringify([status.cdpSockets, status.cdpTargets, status.cdpError]);
       if (key === lastStatus) return;
@@ -58,6 +68,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     contextMonitor.client.target = target.id;
     contextMonitor.client.parentPid = pid;
     contextMonitor.reset();
+    predictiveInput.reset();
   }, onStop: () => {
     if (!testMode && settings.get().enableLogCleanup) void logCleanup.run();
   } });
@@ -77,7 +88,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, logCleanup, updater, accounts, quotaRemote,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, updater, accounts, quotaRemote,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};
@@ -85,6 +96,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       const bothInstalled = Boolean(allTargets.hub?.exists && allTargets.ide?.exists);
       return {
         ...currentSettings, ...session.snapshot(), ...cdp.status, ...updater.currentState(),
+        ...predictiveInput.keyStatus(),
         dictEntries: Object.keys(dictionary).length,
         capabilities: active.capabilities || desktop.capabilities,
         targets: allTargets,
@@ -100,14 +112,37 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       events.publish({ dictEntries: count });
       return { ok: true, dictEntries: count };
     },
+    async configurePredictive(input = {}) {
+      const patch = {};
+      if (input.baseUrl !== undefined) patch.predictiveBaseUrl = input.baseUrl;
+      if (input.model !== undefined) patch.predictiveModel = input.model;
+      if (input.enablePredictiveInput !== undefined) patch.enablePredictiveInput = input.enablePredictiveInput;
+      if (Object.keys(patch).length) settings.update(patch);
+      if (input.clearKey === true) predictiveInput.clearApiKey();
+      else if (typeof input.apiKey === 'string' && input.apiKey.trim()) predictiveInput.setApiKey(input.apiKey);
+      predictiveInput.reset();
+      await cdp.refresh();
+      const next = settings.get();
+      events.log('SYSTEM', `预测输入配置已更新（模型: ${next.predictiveModel}）`, 'tag-proxy');
+      events.publish(app.status());
+      return { settings: next, ...predictiveInput.keyStatus() };
+    },
     async configure(input) {
       const previous = settings.get();
       assertLaunchSettingsMutable(input, previous, session.phase);
       const next = settings.update(input);
       if (next.enableContextMonitor !== previous.enableContextMonitor) contextMonitor.reset();
+      if (next.enablePredictiveInput !== previous.enablePredictiveInput
+        || next.predictiveBaseUrl !== previous.predictiveBaseUrl
+        || next.predictiveModel !== previous.predictiveModel) {
+        predictiveInput.reset();
+      }
       await cdp.refresh();
       if (next.enableI18n !== previous.enableI18n) events.log('I18N', next.enableI18n ? '汉化已开启' : '汉化已关闭，原文已恢复', 'tag-i18n');
       if (next.enableContextMonitor !== previous.enableContextMonitor) events.log('SYSTEM', next.enableContextMonitor ? '上下文监控已开启（只读）' : '上下文监控已关闭，上下文圆环已移除', 'tag-proxy');
+      if (next.enablePredictiveInput !== previous.enablePredictiveInput) {
+        events.log('SYSTEM', next.enablePredictiveInput ? `聊天预测输入已开启（${next.predictiveModel} · Tab 采纳）` : '聊天预测输入已关闭', 'tag-proxy');
+      }
       if (next.enableLogCleanup !== previous.enableLogCleanup) {
         events.log('SYSTEM', next.enableLogCleanup ? 'AG 日志自动清理已开启' : 'AG 日志自动清理已关闭', 'tag-proxy');
         if (next.enableLogCleanup && !testMode) void logCleanup.run();

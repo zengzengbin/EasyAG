@@ -68,7 +68,17 @@ function createApi(app) {
       if (method === 'POST' && route === '/api/config') {
         const data = await readBody(request);
         await app.configure(data);
-        return json(response, { ok: true, settings: app.settings.get() });
+        return json(response, { ok: true, settings: app.settings.get(), status: app.status() });
+      }
+      if (method === 'POST' && route === '/api/predictive/config') {
+        const data = await readBody(request);
+        const result = await app.configurePredictive(data);
+        return json(response, { ok: true, ...result, status: app.status() });
+      }
+      if (method === 'POST' && route === '/api/predictive/test') {
+        const data = await readBody(request);
+        const result = await app.predictiveInput.testConnection(data);
+        return json(response, result, result.ok ? 200 : 400);
       }
       if (method === 'POST' && route === '/api/browse-exe') {
         const data = await readBody(request);

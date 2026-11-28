@@ -33,5 +33,7 @@ export const api = {
   removeAccount: id => request('/api/accounts/remove', { body: { id }, method: 'POST', timeoutMs: 60000 }),
   importAccount: path => request('/api/accounts/import', { body: { path }, method: 'POST', timeoutMs: 60000 }),
   exportAccount: (id, path) => request('/api/accounts/export', { body: { id, path }, method: 'POST', timeoutMs: 60000 }),
-  refreshQuota: () => request('/api/quota/refresh', { method: 'POST', timeoutMs: 120000 })
+  refreshQuota: () => request('/api/quota/refresh', { method: 'POST', timeoutMs: 120000 }),
+  configurePredictive: body => request('/api/predictive/config', { body, method: 'POST', timeoutMs: 20000 }),
+  testPredictive: body => request('/api/predictive/test', { body, method: 'POST', timeoutMs: 20000 })
 };

@@ -2,7 +2,12 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const { discoverProcesses, serverFromDiscovery, logPaths } = require('./language-service-discovery');
 
-const METHODS = new Set(['GetUserStatus', 'GetCascadeTrajectory', 'GetCascadeTrajectoryGeneratorMetadata']);
+const METHODS = new Set([
+  'GetUserStatus',
+  'GetCascadeTrajectory',
+  'GetCascadeTrajectoryGeneratorMetadata',
+  'GetCascadeTrajectorySteps'
+]);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Antigravity 2.34+ stopped passing --csrf_token on the language-server command
@@ -54,6 +59,153 @@ function updateWindow(window, items, total) {
   window.total = total;
   window.tailIds = items.slice(-TAIL_WINDOW).map(item => item?.executionId ?? null);
   window.tailStart = Math.max(0, total - window.tailIds.length);
+}
+
+const STEP_TAIL_WINDOW = 20;
+const STEP_TAIL_ANCHOR = 6;
+const STEP_TAIL_PAGES = 6;
+const STEP_TAIL_LIMIT = 160;
+const PASSIVE_STEP_TYPES = new Set(['CORTEX_STEP_TYPE_GENERIC', 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE']);
+const TERMINAL_STEP_STATUSES = new Set([
+  'CORTEX_STEP_STATUS_DONE',
+  'CORTEX_STEP_STATUS_CANCELED',
+  'CORTEX_STEP_STATUS_CANCELLED',
+  'CORTEX_STEP_STATUS_ERROR',
+  'CORTEX_STEP_STATUS_FAILED'
+]);
+
+function stepIdentity(step) {
+  if (!step || typeof step !== 'object') return '';
+  return String(
+    step.metadata?.executionId
+    || step.plannerResponse?.messageId
+    || step.userInput?.clientMessageId
+    || `${step.type || ''}:${step.metadata?.createdAt || ''}`
+  );
+}
+
+function isStepWindow(window) {
+  if (!window || typeof window !== 'object') return false;
+  if (!Number.isSafeInteger(window.total) || window.total <= 0) return false;
+  if (!Number.isSafeInteger(window.tailStart) || window.tailStart < 0 || window.tailStart >= window.total) return false;
+  return Array.isArray(window.tailIds) && window.tailIds.length > 0 && window.tailIds.length <= STEP_TAIL_ANCHOR;
+}
+
+function sameStepAnchor(entries, window, offset) {
+  if (!Array.isArray(entries)) return false;
+  for (let index = 0; index < window.tailIds.length; index++) {
+    const at = window.tailStart + index - offset;
+    if (at < 0 || at >= entries.length) return false;
+    if (stepIdentity(entries[at]) !== window.tailIds[index]) return false;
+  }
+  return true;
+}
+
+function updateStepWindow(window, steps, stepsStartOffset, total) {
+  if (!window || typeof window !== 'object' || !Array.isArray(steps) || !steps.length) return;
+  const slice = steps.slice(-STEP_TAIL_ANCHOR);
+  const startInSlice = steps.length - slice.length;
+  window.total = total;
+  window.tailIds = slice.map(stepIdentity);
+  window.tailStart = stepsStartOffset + startInSlice;
+}
+
+function extractUserStepText(step, maxChars = 450) {
+  const ui = step?.userInput;
+  if (!ui || typeof ui !== 'object') return '';
+  const fromItems = Array.isArray(ui.items)
+    ? ui.items.map(item => (typeof item?.text === 'string' ? item.text : '')).filter(Boolean).join('\n')
+    : '';
+  let raw = (fromItems || (typeof ui.userResponse === 'string' ? ui.userResponse : '')).trim();
+  if (!raw) return '';
+  raw = raw
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*$/i, '')
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*$/i, '')
+    .replace(/<\/?USER_REQUEST>/gi, '')
+    .trim();
+  return raw.length > maxChars ? raw.slice(0, maxChars).trim() + '…' : raw;
+}
+
+function extractAssistantStepText(step, maxChars = 950) {
+  const raw = (
+    (typeof step?.plannerResponse?.response === 'string' && step.plannerResponse.response)
+    || (typeof step?.notifyUser?.message === 'string' && step.notifyUser.message)
+    || ''
+  ).trim();
+  if (!raw) return '';
+  if (raw.length <= maxChars) return raw;
+  const head = Math.floor(maxChars * 0.22);
+  const tail = maxChars - head - 5;
+  return `${raw.slice(0, head).trim()}\n…\n${raw.slice(-tail).trim()}`;
+}
+
+function summarizeRecentSteps(steps, totalSteps, cascadeIdle = true) {
+  const empty = {
+    idle: false,
+    totalSteps,
+    turnKey: null,
+    lastUserText: '',
+    lastAssistantText: '',
+    previousUserText: '',
+    previousAssistantText: ''
+  };
+  if (!cascadeIdle || !Array.isArray(steps) || !steps.length) return empty;
+  for (const step of steps) {
+    if (step?.status && !TERMINAL_STEP_STATUSES.has(step.status)) return empty;
+  }
+  let lastAssistantIdx = -1;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (!step || PASSIVE_STEP_TYPES.has(step.type)) continue;
+    if ((step.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' || step.type === 'CORTEX_STEP_TYPE_NOTIFY_USER')
+      && step.status !== 'CORTEX_STEP_STATUS_CANCELED'
+      && step.status !== 'CORTEX_STEP_STATUS_CANCELLED'
+      && extractAssistantStepText(step, 80)) {
+      lastAssistantIdx = i;
+    }
+    break;
+  }
+  if (lastAssistantIdx < 0) return empty;
+  const lastStep = steps[lastAssistantIdx];
+  const lastAssistantText = extractAssistantStepText(lastStep, 950);
+  if (!lastAssistantText) return empty;
+
+  let lastUserIdx = -1;
+  for (let i = lastAssistantIdx - 1; i >= 0; i--) {
+    if (steps[i]?.type === 'CORTEX_STEP_TYPE_USER_INPUT' && extractUserStepText(steps[i], 80)) {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const lastUserText = lastUserIdx >= 0 ? extractUserStepText(steps[lastUserIdx], 450) : '';
+
+  let previousAssistantText = '';
+  let previousUserText = '';
+  if (lastUserIdx > 0) {
+    for (let i = lastUserIdx - 1; i >= 0; i--) {
+      if (!previousAssistantText && steps[i]?.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
+        const txt = extractAssistantStepText(steps[i], 280);
+        if (txt) previousAssistantText = txt;
+      } else if (previousAssistantText && steps[i]?.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+        const txt = extractUserStepText(steps[i], 220);
+        if (txt) { previousUserText = txt; break; }
+      }
+    }
+  }
+
+  const marker = lastStep?.plannerResponse?.messageId
+    || lastStep?.metadata?.executionId
+    || lastStep?.metadata?.finishedGeneratingAt
+    || String(totalSteps);
+  return {
+    idle: true,
+    totalSteps,
+    turnKey: `${totalSteps}:${marker}`,
+    lastUserText,
+    lastAssistantText,
+    previousUserText,
+    previousAssistantText
+  };
 }
 
 async function readLogTail(file) {
@@ -242,6 +394,72 @@ class LanguageService {
       items.push(...entries);
     }
     return items;
+  }
+
+  // Incremental tail-step reader for predictive input. Reads only the trailing
+  // conversational steps, extracts bounded plain-text snippets, and immediately
+  // discards raw step payloads so full trajectories are never retained.
+  async recentTurn(id, signal, stepWindow) {
+    if (!GUID.test(id)) throw new Error('无效的对话 ID');
+    if (isStepWindow(stepWindow)) {
+      const tail = await this.tailSteps(id, stepWindow, signal);
+      if (tail) return summarizeRecentSteps(tail.steps, tail.total, true);
+    }
+    let first = await this.call('GetCascadeTrajectory', { cascadeId: id, trajectoryVerbosity: 2 }, signal);
+    if (first.trajectory?.cascadeId?.toLowerCase() !== id.toLowerCase()) throw new Error('对话轨迹不匹配');
+    const cascadeIdle = !first.status || first.status === 'CASCADE_RUN_STATUS_IDLE';
+    const initialSteps = Array.isArray(first.trajectory?.steps) ? first.trajectory.steps : [];
+    const total = Number.isSafeInteger(Number(first.numTotalSteps))
+      ? Number(first.numTotalSteps)
+      : initialSteps.length;
+    first = null;
+    if (total < 0 || total > 50000) throw new Error('对话步数超出支持范围');
+    if (total === 0) return { idle: cascadeIdle, totalSteps: 0, turnKey: null, turns: [] };
+    let tail = initialSteps;
+    let tailOffset = 0;
+    if (initialSteps.length < total) {
+      tailOffset = Math.max(0, total - STEP_TAIL_WINDOW);
+      tail = [];
+      let offset = tailOffset;
+      let pages = 0;
+      while (offset < total && pages++ < STEP_TAIL_PAGES) {
+        const page = await this.call('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: offset }, signal);
+        const entries = page.steps;
+        if (!Array.isArray(entries) || !entries.length) break;
+        tail.push(...entries);
+        offset += entries.length;
+      }
+    } else if (initialSteps.length > STEP_TAIL_WINDOW) {
+      tailOffset = initialSteps.length - STEP_TAIL_WINDOW;
+      tail = initialSteps.slice(tailOffset);
+    }
+    const actualTotal = Math.max(total, tailOffset + tail.length);
+    if (stepWindow && typeof stepWindow === 'object' && tail.length) {
+      updateStepWindow(stepWindow, tail, tailOffset, actualTotal);
+    }
+    return summarizeRecentSteps(tail, actualTotal, cascadeIdle);
+  }
+
+  async tailSteps(id, stepWindow, signal) {
+    const anchor = Math.max(0, stepWindow.total - STEP_TAIL_ANCHOR);
+    const steps = [];
+    let offset = anchor;
+    let complete = false;
+    for (let page = 0; page < STEP_TAIL_PAGES && !complete; page++) {
+      const response = await this.call('GetCascadeTrajectorySteps', { cascadeId: id, stepOffset: offset }, signal);
+      const entries = response.steps;
+      if (!Array.isArray(entries) || !entries.length) { complete = true; break; }
+      if (page === 0 && !sameStepAnchor(entries, stepWindow, offset)) return null;
+      steps.push(...entries);
+      offset += entries.length;
+      if (steps.length > STEP_TAIL_LIMIT) return null;
+    }
+    if (!complete || !steps.length) return null;
+    const total = anchor + steps.length;
+    const sliceOffset = steps.length > STEP_TAIL_WINDOW ? steps.length - STEP_TAIL_WINDOW : 0;
+    const kept = sliceOffset ? steps.slice(sliceOffset) : steps;
+    updateStepWindow(stepWindow, kept, anchor + sliceOffset, total);
+    return { steps: kept, total };
   }
 
   reset() {

@@ -14,6 +14,13 @@ let activeTargetName = 'Antigravity';
 let clientRunningState = false;
 let currentTargets = {};
 let pathModalDismissed = false;
+let predictiveBusy = false;
+const predictiveState = {
+  baseUrl: 'https://apihub.agnes-ai.com/v1',
+  model: 'agnes-3.0-flash',
+  keyConfigured: false,
+  keyMasked: ''
+};
 const logKeys = new Set();
 
 // Suppress the embedded browser's default menu in the launcher.
@@ -166,6 +173,10 @@ function renderStatus(status) {
     element('proxyToggle').checked = status.enableProxy;
     updateProxyUi(status.enableProxy);
   }
+  if (status.enablePredictiveInput !== undefined && element('predictiveInputToggle')) {
+    element('predictiveInputToggle').checked = Boolean(status.enablePredictiveInput);
+  }
+  renderPredictiveUi(status);
   if (status.phase && !(launchPending && status.phase === 'idle')) renderPhase(status.phase, activeTargetName);
   if (status.dictEntries !== undefined) {
     element('dictCountBadge').textContent = `· 已载入 ${status.dictEntries} 词条`;
@@ -188,6 +199,27 @@ function renderStatus(status) {
   }
 }
 
+function renderPredictiveUi(status = {}) {
+  if (typeof status.predictiveBaseUrl === 'string' && status.predictiveBaseUrl) {
+    predictiveState.baseUrl = status.predictiveBaseUrl;
+  }
+  if (typeof status.predictiveModel === 'string' && status.predictiveModel) {
+    predictiveState.model = status.predictiveModel;
+  }
+  if (typeof status.predictiveKeyConfigured === 'boolean') {
+    predictiveState.keyConfigured = status.predictiveKeyConfigured;
+  }
+  if (typeof status.predictiveKeyMasked === 'string') {
+    predictiveState.keyMasked = status.predictiveKeyMasked;
+  }
+  const badge = element('predictiveStatusBadge');
+  if (!badge) return;
+  const localEndpoint = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(predictiveState.baseUrl || '');
+  badge.textContent = (predictiveState.keyConfigured || localEndpoint)
+    ? `${predictiveState.model || 'agnes-3.0-flash'} · Tab 采纳`
+    : '未配置密钥 · 点右侧设置';
+}
+
 function loadSettings(status) {
   if (status.activeTarget) {
     activeTarget = status.activeTarget;
@@ -200,6 +232,7 @@ function loadSettings(status) {
   if (element('proxyToggle')) element('proxyToggle').checked = status.enableProxy !== false;
   element('i18nToggle').checked = status.enableI18n;
   element('contextMonitorToggle').checked = status.enableContextMonitor;
+  if (element('predictiveInputToggle')) element('predictiveInputToggle').checked = Boolean(status.enablePredictiveInput);
   if (element('logCleanupToggle')) element('logCleanupToggle').checked = status.enableLogCleanup !== false;
   updateProxyUi(status.enableProxy !== false);
   renderStatus(status);
@@ -211,6 +244,7 @@ function persistSettings() {
     enableProxy: element('proxyToggle') ? element('proxyToggle').checked : true,
     enableI18n: element('i18nToggle').checked,
     enableContextMonitor: element('contextMonitorToggle').checked,
+    enablePredictiveInput: element('predictiveInputToggle') ? element('predictiveInputToggle').checked : false,
     enableLogCleanup: element('logCleanupToggle') ? element('logCleanupToggle').checked : true,
     targetApp: activeTarget
   };
@@ -762,6 +796,113 @@ function dismissAccountModal() {
   element('accountModal').style.display = 'none';
 }
 
+function setPredictiveTip(text, ok = false) {
+  const tip = element('predictiveModalTip');
+  if (!tip) return;
+  if (!text) {
+    tip.style.display = 'none';
+    tip.textContent = '';
+    tip.className = 'modal-error-tip';
+    return;
+  }
+  tip.className = ok ? 'modal-error-tip ok' : 'modal-error-tip';
+  tip.textContent = text;
+  tip.style.display = 'flex';
+}
+
+function syncPredictiveKeyInputUi() {
+  const keyInput = element('predictiveKeyInput');
+  const clearBtn = element('clearPredictiveKeyBtn');
+  if (keyInput) {
+    keyInput.value = '';
+    keyInput.placeholder = predictiveState.keyConfigured
+      ? `已配置 (${predictiveState.keyMasked || '••••'})，留空保持不变`
+      : '输入 sk-... 密钥';
+  }
+  if (clearBtn) clearBtn.style.display = predictiveState.keyConfigured ? '' : 'none';
+}
+
+function openPredictiveModal() {
+  const modal = element('predictiveModal');
+  if (!modal) return;
+  element('predictiveUrlInput').value = predictiveState.baseUrl || 'https://apihub.agnes-ai.com/v1';
+  element('predictiveModelInput').value = predictiveState.model || 'agnes-3.0-flash';
+  syncPredictiveKeyInputUi();
+  setPredictiveTip('');
+  modal.style.display = 'flex';
+  element('predictiveModelInput').focus();
+}
+
+function dismissPredictiveModal() {
+  if (predictiveBusy) return;
+  const modal = element('predictiveModal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function testPredictiveConnection() {
+  if (predictiveBusy) return;
+  predictiveBusy = true;
+  const testBtn = element('testPredictiveBtn');
+  const saveBtn = element('savePredictiveBtn');
+  if (testBtn) testBtn.disabled = true;
+  if (saveBtn) saveBtn.disabled = true;
+  setPredictiveTip('正在请求模型接口测试…', true);
+  try {
+    const baseUrl = element('predictiveUrlInput').value.trim();
+    const model = element('predictiveModelInput').value.trim();
+    const apiKey = element('predictiveKeyInput').value.trim();
+    const res = await api.testPredictive({ baseUrl, model, ...(apiKey ? { apiKey } : {}) });
+    setPredictiveTip(`✓ 连接成功 (${res.latencyMs}ms) · 预测示例：「${res.sample}」`, true);
+  } catch (error) {
+    setPredictiveTip(`✗ ${error.message || '连接测试失败'}`, false);
+  } finally {
+    predictiveBusy = false;
+    if (testBtn) testBtn.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+async function savePredictiveConfig() {
+  if (predictiveBusy) return;
+  predictiveBusy = true;
+  const saveBtn = element('savePredictiveBtn');
+  if (saveBtn) saveBtn.disabled = true;
+  setPredictiveTip('');
+  try {
+    const baseUrl = element('predictiveUrlInput').value.trim();
+    const model = element('predictiveModelInput').value.trim();
+    const apiKey = element('predictiveKeyInput').value.trim();
+    const res = await api.configurePredictive({
+      baseUrl,
+      model,
+      ...(apiKey ? { apiKey } : {})
+    });
+    if (res?.status) renderStatus(res.status);
+    predictiveBusy = false;
+    dismissPredictiveModal();
+  } catch (error) {
+    setPredictiveTip(`✗ ${error.message || '保存失败'}`, false);
+  } finally {
+    predictiveBusy = false;
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+async function clearPredictiveKey() {
+  if (predictiveBusy) return;
+  predictiveBusy = true;
+  try {
+    const res = await api.configurePredictive({ clearKey: true });
+    if (res?.status) renderStatus(res.status);
+    syncPredictiveKeyInputUi();
+    setPredictiveTip('已清空本机保存的 API Key', true);
+  } catch (error) {
+    setPredictiveTip(`✗ ${error.message || '清空失败'}`, false);
+  } finally {
+    predictiveBusy = false;
+  }
+}
+
 const actions = {
   'dismiss-process': dismissProcessModal,
   'clean-process': cleanProcesses,
@@ -775,7 +916,12 @@ const actions = {
   'finish-add-account': finishAddAccount,
   'dismiss-account': dismissAccountModal,
   'import-account': importAccount,
-  'refresh-quota': refreshQuota
+  'refresh-quota': refreshQuota,
+  'open-predictive-modal': openPredictiveModal,
+  'dismiss-predictive': dismissPredictiveModal,
+  'test-predictive': testPredictiveConnection,
+  'save-predictive': savePredictiveConfig,
+  'clear-predictive-key': clearPredictiveKey
 };
 
 document.addEventListener('click', event => {
@@ -822,10 +968,13 @@ element('pathModal')?.addEventListener('click', event => {
   if (event.target === element('pathModal')) dismissPathModal();
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissAccountModal(); }
+  if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissAccountModal(); dismissPredictiveModal(); }
 });
 element('accountModal')?.addEventListener('click', event => {
   if (event.target === element('accountModal')) dismissAccountModal();
+});
+element('predictiveModal')?.addEventListener('click', event => {
+  if (event.target === element('predictiveModal')) dismissPredictiveModal();
 });
 
 element('browseExeBtn')?.addEventListener('click', browseTargetExe);
@@ -839,9 +988,13 @@ element('customPathInput')?.addEventListener('keydown', e => {
 });
 
 element('proxyPortInput').addEventListener('input', event => { event.target.value = event.target.value.replace(/\D/g, ''); });
-for (const id of ['proxyPortInput', 'proxyToggle', 'i18nToggle', 'contextMonitorToggle', 'logCleanupToggle']) {
+for (const id of ['proxyPortInput', 'proxyToggle', 'i18nToggle', 'contextMonitorToggle', 'predictiveInputToggle', 'logCleanupToggle']) {
   element(id)?.addEventListener('change', () => {
     if (id === 'proxyToggle') updateProxyUi(element('proxyToggle').checked);
+    const localEndpoint = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(predictiveState.baseUrl || '');
+    if (id === 'predictiveInputToggle' && element('predictiveInputToggle').checked && !predictiveState.keyConfigured && !localEndpoint) {
+      openPredictiveModal();
+    }
     persistSettings().catch(report);
   });
 }

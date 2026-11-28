@@ -19,7 +19,10 @@ async function main() {
   const calls = [];
   const status = {
     activeTarget: 'hub', phase: 'idle', port: 7890, enableProxy: true,
-    enableI18n: true, enableContextMonitor: true, enableLogCleanup: true, clientRunning: false,
+    enableI18n: true, enableContextMonitor: true, enableLogCleanup: true,
+    enablePredictiveInput: true, predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
+    predictiveModel: 'agnes-3.0-flash', predictiveKeyConfigured: true, predictiveKeyMasked: 'sk-tes••••1234',
+    clientRunning: false,
     targets: {
       hub: { exists: true, appExe: 'C:\\Synthetic\\Antigravity.exe' },
       ide: { exists: false, appExe: '' }
@@ -55,7 +58,20 @@ async function main() {
     let result = { ok: true };
     if (route === '/api/status') result = status;
     if (route === '/api/logs') result = [];
-    if (route === '/api/config' && input.targetApp) status.activeTarget = input.targetApp;
+    if (route === '/api/config') {
+      if (input.targetApp) status.activeTarget = input.targetApp;
+      if (typeof input.enablePredictiveInput === 'boolean') status.enablePredictiveInput = input.enablePredictiveInput;
+    }
+    if (route === '/api/predictive/config') {
+      if (input.baseUrl) status.predictiveBaseUrl = input.baseUrl;
+      if (input.model) status.predictiveModel = input.model;
+      if (input.clearKey) { status.predictiveKeyConfigured = false; status.predictiveKeyMasked = ''; }
+      else if (input.apiKey) { status.predictiveKeyConfigured = true; status.predictiveKeyMasked = 'sk-new••••9999'; }
+      result = { ok: true, status };
+    }
+    if (route === '/api/predictive/test') {
+      result = { ok: true, latencyMs: 320, model: input.model || status.predictiveModel, sample: '运行测试并同步到交付目录' };
+    }
     if (route === '/api/set-target-path' || route === '/api/browse-exe') {
       const exe = route === '/api/browse-exe' ? 'D:\\Synthetic\\Browsed.exe' : input.path;
       if (exe === 'invalid.exe') { res.statusCode = 400; result = { ok: false, error: '指定的文件路径不存在' }; }
@@ -201,7 +217,22 @@ async function main() {
     await click('finishAddAccountBtn');
     await waitFor("document.getElementById('accountModal').style.display === 'none'");
     assert.ok(calls.some(call => call.route === '/api/accounts/capture'));
-    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh');
+    // Predictive input toggle & settings modal: poll-safe input editing, connection test, and save.
+    assert.equal(await evaluate("document.getElementById('predictiveInputToggle').checked"), true);
+    assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /agnes-3\.0-flash · Tab 采纳/);
+    await click('predictiveConfigBtn');
+    await waitFor("document.getElementById('predictiveModal').style.display === 'flex'");
+    assert.equal(await evaluate("document.getElementById('predictiveUrlInput').value"), 'https://apihub.agnes-ai.com/v1');
+    await evaluate("document.getElementById('predictiveModelInput').value = 'custom-flash-v2'");
+    await sleep(3200); // Cross status poll: modal inputs must not be overwritten!
+    assert.equal(await evaluate("document.getElementById('predictiveModelInput').value"), 'custom-flash-v2');
+    await click('testPredictiveBtn');
+    await waitFor("document.getElementById('predictiveModalTip').textContent.includes('连接成功')");
+    await click('savePredictiveBtn');
+    await waitFor("document.getElementById('predictiveModal').style.display === 'none'");
+    assert.ok(calls.some(call => call.route === '/api/predictive/config' && call.input.model === 'custom-flash-v2'));
+    assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /custom-flash-v2 · Tab 采纳/);
+    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings');
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch {} socket.close(); }
     if (browser.exitCode === null) browser.kill();

@@ -105,8 +105,8 @@ class CdpConnection {
 }
 
 class CdpHub {
-  constructor({ port = 9333, profile, target = 'hub', source, onStatus = () => {}, onMetrics, onStop = () => {}, discover }) {
-    Object.assign(this, { port, profile, target, source, onStatus, onMetrics, onStop });
+  constructor({ port = 9333, profile, target = 'hub', source, onStatus = () => {}, onMetrics, onPredict, onStop = () => {}, discover }) {
+    Object.assign(this, { port, profile, target, source, onStatus, onMetrics, onPredict, onStop });
     this.binding = '__easyagReport_' + randomUUID().replaceAll('-', '');
     this.discover = discover || (() => this.findTargets());
     this.sessions = new Map();
@@ -156,9 +156,53 @@ class CdpHub {
         if (event.type === 'context-metrics' && this.onMetrics && GUID.test(event.conversationId)
           && typeof event.requestId === 'string' && /^\d{1,10}$/.test(event.requestId)) {
           void this.metrics(connection, params.executionContextId, event);
+        } else if (event.type === 'predictive-suggest' && this.onPredict && GUID.test(event.conversationId)
+          && typeof event.requestId === 'string' && /^\d{1,10}$/.test(event.requestId)) {
+          void this.predict(connection, params.executionContextId, event);
+        } else if (event.type === 'predictive-insert' && GUID.test(event.conversationId)
+          && typeof event.text === 'string' && event.text.length > 0 && event.text.length <= 200) {
+          void this.insertText(connection, params.executionContextId, event);
         }
-      } catch { /* The bridge accepts only bounded metric requests. */ }
+      } catch { /* The bridge accepts only bounded metric/prediction requests. */ }
     }
+  }
+
+  async predict(connection, contextId, event) {
+    if (connection.predictBusy || Date.now() - (connection.predictAt || 0) < 900) return;
+    connection.predictBusy = true;
+    connection.predictAt = Date.now();
+    const generation = connection.injectGeneration;
+    try {
+      const location = await connection.command('Runtime.evaluate', { expression: `({ href: location.href, conversationId: (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}), csrf: ((window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken) || (window.localStorage && window.localStorage.getItem && window.localStorage.getItem('agy_session_csrf_token')) || '') })`, contextId, returnByValue: true });
+      this.sessionCsrf = sessionCsrfToken(location.result?.value?.csrf) || this.sessionCsrf;
+      const href = location.result?.value?.href;
+      if (!this.running || !connection.contexts.has(contextId) || !validTarget({ type: 'page', url: href,
+        webSocketDebuggerUrl: connection.url }, Number(new URL(connection.url).port))) return;
+      const page = new URL(href), initial = new URL(connection.pageUrl);
+      if (page.origin !== initial.origin || page.protocol !== initial.protocol
+        || location.result?.value?.conversationId !== event.conversationId.toLowerCase()) return;
+      const knownTurnKey = typeof event.knownTurnKey === 'string' ? event.knownTurnKey.slice(0, 160) : '';
+      const result = await this.onPredict(event.conversationId.toLowerCase(), knownTurnKey);
+      if (!this.running || generation !== connection.injectGeneration || !connection.contexts.has(contextId)) return;
+      const payload = JSON.stringify(result);
+      if (payload.length > 4096) return;
+      await connection.command('Runtime.evaluate', { contextId,
+        expression: `if (location.href === ${JSON.stringify(href)} && (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}) === ${JSON.stringify(event.conversationId.toLowerCase())}) window.__easyagPredictive?.receive(${JSON.stringify(event.requestId)}, ${payload});` });
+    } catch { /* Predictive input is optional; never interrupt localization. */ }
+    finally { connection.predictBusy = false; }
+  }
+
+  async insertText(connection, contextId, event) {
+    try {
+      const location = await connection.command('Runtime.evaluate', { expression: `({ href: location.href, conversationId: (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}) })`, contextId, returnByValue: true });
+      const href = location.result?.value?.href;
+      if (!this.running || !connection.contexts.has(contextId) || !validTarget({ type: 'page', url: href,
+        webSocketDebuggerUrl: connection.url }, Number(new URL(connection.url).port))) return;
+      const page = new URL(href), initial = new URL(connection.pageUrl);
+      if (page.origin !== initial.origin || page.protocol !== initial.protocol
+        || location.result?.value?.conversationId !== event.conversationId.toLowerCase()) return;
+      await connection.command('Input.insertText', { text: event.text });
+    } catch { /* Best-effort fallback when execCommand is ignored. */ }
   }
 
   async metrics(connection, contextId, event) {

@@ -6,6 +6,9 @@ const DEFAULTS = Object.freeze({
   enableContextMonitor: true,
   enableProxy: true,
   enableLogCleanup: true,
+  enablePredictiveInput: false,
+  predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
+  predictiveModel: 'agnes-3.0-flash',
   targetApp: 'auto',
   customHubPath: '',
   customIdePath: ''
@@ -19,11 +22,31 @@ function normalizeSettings(input = {}, previous = DEFAULTS) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('代理端口必须是 1–65535 的整数');
     result.port = port;
   }
-  for (const key of ['enableI18n', 'enableContextMonitor', 'enableProxy', 'enableLogCleanup']) {
+  for (const key of ['enableI18n', 'enableContextMonitor', 'enableProxy', 'enableLogCleanup', 'enablePredictiveInput']) {
     if (input[key] !== undefined) {
       if (typeof input[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`);
       result[key] = input[key];
     }
+  }
+  if (input.predictiveBaseUrl !== undefined) {
+    if (typeof input.predictiveBaseUrl !== 'string') throw new Error('predictiveBaseUrl 必须是字符串');
+    const url = input.predictiveBaseUrl.trim();
+    if (url) {
+      let parsed;
+      try { parsed = new URL(url); } catch { throw new Error('预测模型接口地址格式无效'); }
+      if (!['http:', 'https:'].includes(parsed.protocol) || url.length > 300) {
+        throw new Error('预测模型接口地址仅支持 http/https');
+      }
+      result.predictiveBaseUrl = url.replace(/\/+$/, '');
+    } else {
+      result.predictiveBaseUrl = DEFAULTS.predictiveBaseUrl;
+    }
+  }
+  if (input.predictiveModel !== undefined) {
+    if (typeof input.predictiveModel !== 'string') throw new Error('predictiveModel 必须是字符串');
+    const model = input.predictiveModel.trim();
+    if (model.length > 120) throw new Error('预测模型名称过长');
+    result.predictiveModel = model || DEFAULTS.predictiveModel;
   }
   if (input.targetApp !== undefined) {
     if (!['auto', 'hub', 'ide'].includes(input.targetApp)) throw new Error('启动目标必须是 auto、hub 或 ide');

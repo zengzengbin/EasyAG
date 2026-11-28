@@ -1280,6 +1280,38 @@ body {
 .system-name { font-size: 10.5px; font-weight: 550; }
 .system-note { font-size: 8.5px; color: var(--text-dark); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .system-panel .switch { transform: scale(.8); transform-origin: right center; flex: 0 0 auto; }
+.system-controls { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.config-tag {
+  font-size: 9.5px;
+  font-weight: 550;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--card-border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.config-tag:hover { background: var(--surface-hover); color: var(--text-main); border-color: var(--card-border-hover); }
+.predictive-form { display: flex; flex-direction: column; gap: 10px; }
+.predictive-field { display: flex; flex-direction: column; gap: 4px; }
+.predictive-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.predictive-field-label { font-size: 11px; font-weight: 600; color: var(--text-muted); }
+.predictive-input {
+  width: 100%;
+  background: var(--input-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--text-main);
+  outline: none;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+.predictive-input:focus { border-color: var(--primary); }
+.modal-error-tip.ok { color: var(--green); }
 .port-row { flex-wrap: wrap; }
 .port-row .port-cluster { gap: 3px; }
 .port-row .quick-tag { font-size: 8.5px; padding: 2px 5px; border-radius: 3px; }
