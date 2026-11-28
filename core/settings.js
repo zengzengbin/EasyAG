@@ -1,5 +1,7 @@
 const { readJson, writeJson } = require('./storage');
 
+const PREDICTIVE_REASONING_EFFORTS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high']);
+
 const DEFAULTS = Object.freeze({
   port: 7890,
   enableI18n: true,
@@ -9,6 +11,7 @@ const DEFAULTS = Object.freeze({
   enablePredictiveInput: false,
   predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
   predictiveModel: 'agnes-3.0-flash',
+  predictiveReasoningEffort: 'low',
   targetApp: 'auto',
   customHubPath: '',
   customIdePath: ''
@@ -47,6 +50,12 @@ function normalizeSettings(input = {}, previous = DEFAULTS) {
     const model = input.predictiveModel.trim();
     if (model.length > 120) throw new Error('预测模型名称过长');
     result.predictiveModel = model || DEFAULTS.predictiveModel;
+  }
+  if (input.predictiveReasoningEffort !== undefined) {
+    if (typeof input.predictiveReasoningEffort !== 'string') throw new Error('predictiveReasoningEffort 必须是字符串');
+    const effort = input.predictiveReasoningEffort.trim().toLowerCase();
+    if (!PREDICTIVE_REASONING_EFFORTS.includes(effort)) throw new Error('预测模型思考强度无效');
+    result.predictiveReasoningEffort = effort;
   }
   if (input.targetApp !== undefined) {
     if (!['auto', 'hub', 'ide'].includes(input.targetApp)) throw new Error('启动目标必须是 auto、hub 或 ide');
@@ -94,4 +103,4 @@ function assertLaunchSettingsMutable(input, previous, phase) {
   }
 }
 
-module.exports = { DEFAULTS, normalizeSettings, createSettings, assertLaunchSettingsMutable };
+module.exports = { DEFAULTS, PREDICTIVE_REASONING_EFFORTS, normalizeSettings, createSettings, assertLaunchSettingsMutable };

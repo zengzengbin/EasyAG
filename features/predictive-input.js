@@ -9,6 +9,7 @@ const https = require('node:https');
 const tls = require('node:tls');
 const path = require('node:path');
 const { readJson, writeJson } = require('../core/storage');
+const { PREDICTIVE_REASONING_EFFORTS } = require('../core/settings');
 const { GUID } = require('../adapters/desktop/language-service');
 
 const SECRET_FILE = 'predictive-secret.json';
@@ -232,6 +233,7 @@ class PredictiveInput {
 
   reset() {
     this.generation++;
+    this.cache.clear();
     this.inflight.clear();
     this.stepWindows.clear();
     this.account = null;
@@ -246,12 +248,15 @@ class PredictiveInput {
     }
   }
 
-  async _callModel({ baseUrl, model, apiKey, messages, maxTokens = 120 }) {
+  async _callModel({ baseUrl, model, reasoningEffort = '', apiKey, messages, maxTokens }) {
     const endpoint = normalizeEndpointUrl(baseUrl);
+    const effort = typeof reasoningEffort === 'string' ? reasoningEffort.trim().toLowerCase() : '';
+    const defaultMaxTokens = effort === 'none' ? 120 : effort === 'medium' ? 1024 : effort === 'high' ? 2048 : 512;
     const response = await this.transport(endpoint, {
       model,
       temperature: 0.25,
-      max_tokens: maxTokens,
+      max_tokens: maxTokens ?? defaultMaxTokens,
+      ...(effort ? { reasoning_effort: effort } : {}),
       messages
     }, {
       apiKey,
@@ -262,7 +267,11 @@ class PredictiveInput {
       const detail = response.data?.error?.message || response.text || `HTTP ${response.status}`;
       throw new Error(`预测模型返回错误 (${response.status}): ${String(detail).slice(0, 120)}`);
     }
-    const raw = response.data?.choices?.[0]?.message?.content;
+    const choice = response.data?.choices?.[0];
+    const raw = choice?.message?.content;
+    if ((raw === null || raw === '') && choice?.finish_reason === 'length') {
+      throw new Error('预测模型思考过程耗尽输出长度，建议调低思考强度');
+    }
     if (typeof raw !== 'string') throw new Error('预测模型返回格式不支持');
     return sanitizeSuggestion(raw);
   }
@@ -271,16 +280,21 @@ class PredictiveInput {
     const cfg = this.settings.get();
     const baseUrl = (override.baseUrl !== undefined ? String(override.baseUrl) : cfg.predictiveBaseUrl).trim();
     const model = (override.model !== undefined ? String(override.model) : cfg.predictiveModel).trim();
+    const reasoningEffort = (override.reasoningEffort !== undefined
+      ? String(override.reasoningEffort)
+      : (cfg.predictiveReasoningEffort ?? 'low')).trim().toLowerCase();
     const apiKey = override.apiKey !== undefined && String(override.apiKey).trim()
       ? String(override.apiKey).trim()
       : this._readApiKey();
     if (!baseUrl) return { ok: false, error: '请填写接口地址（Base URL）' };
     if (!model) return { ok: false, error: '请填写模型名称' };
+    if (!PREDICTIVE_REASONING_EFFORTS.includes(reasoningEffort)) return { ok: false, error: '预测模型思考强度无效' };
     const started = Date.now();
     try {
       const sample = await this._callModel({
         baseUrl,
         model,
+        reasoningEffort,
         apiKey,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
@@ -288,7 +302,7 @@ class PredictiveInput {
         ]
       });
       if (!sample) return { ok: false, error: '接口连通但未返回有效预测文本' };
-      return { ok: true, latencyMs: Date.now() - started, model, sample };
+      return { ok: true, latencyMs: Date.now() - started, model, reasoningEffort, sample };
     } catch (error) {
       return { ok: false, error: error.message };
     }
@@ -344,6 +358,7 @@ class PredictiveInput {
       const task = this._callModel({
         baseUrl: cfg.predictiveBaseUrl,
         model: cfg.predictiveModel,
+        reasoningEffort: cfg.predictiveReasoningEffort,
         apiKey,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },

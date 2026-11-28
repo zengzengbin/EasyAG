@@ -137,10 +137,10 @@
         <div class="system-row" id="predictiveInputRow">
           <div class="system-label">
             <span class="system-name">AG 聊天预测输入</span>
-            <span class="system-note" id="predictiveStatusBadge">agnes-3.0-flash · Tab 采纳</span>
+            <span class="system-note" id="predictiveStatusBadge">agnes-3.0-flash · low · Tab 采纳</span>
           </div>
           <div class="system-controls">
-            <button type="button" class="quick-tag config-tag" id="predictiveConfigBtn" data-action="open-predictive-modal" title="配置预测输入所用的轻量模型接口地址、模型名与 API Key">设置</button>
+            <button type="button" class="quick-tag config-tag" id="predictiveConfigBtn" data-action="open-predictive-modal" title="配置预测输入所用的轻量模型接口地址、模型名、思考强度与 API Key">设置</button>
             <label class="switch" title="AI 回复完成后在空闲聊天框生成浅灰色预测提示词，按 Tab 键一键采纳，Esc 忽略">
               <input type="checkbox" id="predictiveInputToggle" aria-label="AG 聊天预测输入">
               <span class="slider"></span>
@@ -257,10 +257,23 @@
           <span class="predictive-field-label">接口地址 (OpenAI 兼容 Base URL)</span>
           <input type="text" class="predictive-input" id="predictiveUrlInput" placeholder="https://apihub.agnes-ai.com/v1" spellcheck="false">
         </label>
-        <label class="predictive-field">
-          <span class="predictive-field-label">模型名称 (Model)</span>
-          <input type="text" class="predictive-input" id="predictiveModelInput" placeholder="agnes-3.0-flash" spellcheck="false">
-        </label>
+        <div class="predictive-row">
+          <label class="predictive-field">
+            <span class="predictive-field-label">模型名称 (Model)</span>
+            <input type="text" class="predictive-input" id="predictiveModelInput" placeholder="agnes-3.0-flash" spellcheck="false">
+          </label>
+          <label class="predictive-field">
+            <span class="predictive-field-label">思考强度 (reasoning_effort)</span>
+            <select class="predictive-input predictive-select" id="predictiveEffortSelect">
+              <option value="low">低 (low · 推荐)</option>
+              <option value="minimal">极低 (minimal)</option>
+              <option value="none">关闭 (none)</option>
+              <option value="medium">中 (medium)</option>
+              <option value="high">高 (high)</option>
+              <option value="">不传 (跟随默认)</option>
+            </select>
+          </label>
+        </div>
         <label class="predictive-field">
           <span class="predictive-field-head">
             <span class="predictive-field-label">API Key（仅加密前本机独立存储，不入源码/页面）</span>

@@ -116,6 +116,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       const patch = {};
       if (input.baseUrl !== undefined) patch.predictiveBaseUrl = input.baseUrl;
       if (input.model !== undefined) patch.predictiveModel = input.model;
+      if (input.reasoningEffort !== undefined) patch.predictiveReasoningEffort = input.reasoningEffort;
       if (input.enablePredictiveInput !== undefined) patch.enablePredictiveInput = input.enablePredictiveInput;
       if (Object.keys(patch).length) settings.update(patch);
       if (input.clearKey === true) predictiveInput.clearApiKey();
@@ -123,7 +124,8 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       predictiveInput.reset();
       await cdp.refresh();
       const next = settings.get();
-      events.log('SYSTEM', `预测输入配置已更新（模型: ${next.predictiveModel}）`, 'tag-proxy');
+      const effortNote = next.predictiveReasoningEffort ? ` · 思考:${next.predictiveReasoningEffort}` : '';
+      events.log('SYSTEM', `预测输入配置已更新（模型: ${next.predictiveModel}${effortNote}）`, 'tag-proxy');
       events.publish(app.status());
       return { settings: next, ...predictiveInput.keyStatus() };
     },
@@ -134,14 +136,16 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       if (next.enableContextMonitor !== previous.enableContextMonitor) contextMonitor.reset();
       if (next.enablePredictiveInput !== previous.enablePredictiveInput
         || next.predictiveBaseUrl !== previous.predictiveBaseUrl
-        || next.predictiveModel !== previous.predictiveModel) {
+        || next.predictiveModel !== previous.predictiveModel
+        || next.predictiveReasoningEffort !== previous.predictiveReasoningEffort) {
         predictiveInput.reset();
       }
       await cdp.refresh();
       if (next.enableI18n !== previous.enableI18n) events.log('I18N', next.enableI18n ? '汉化已开启' : '汉化已关闭，原文已恢复', 'tag-i18n');
       if (next.enableContextMonitor !== previous.enableContextMonitor) events.log('SYSTEM', next.enableContextMonitor ? '上下文监控已开启（只读）' : '上下文监控已关闭，上下文圆环已移除', 'tag-proxy');
       if (next.enablePredictiveInput !== previous.enablePredictiveInput) {
-        events.log('SYSTEM', next.enablePredictiveInput ? `聊天预测输入已开启（${next.predictiveModel} · Tab 采纳）` : '聊天预测输入已关闭', 'tag-proxy');
+        const effortTag = next.predictiveReasoningEffort ? ` · ${next.predictiveReasoningEffort}` : '';
+        events.log('SYSTEM', next.enablePredictiveInput ? `聊天预测输入已开启（${next.predictiveModel}${effortTag} · Tab 采纳）` : '聊天预测输入已关闭', 'tag-proxy');
       }
       if (next.enableLogCleanup !== previous.enableLogCleanup) {
         events.log('SYSTEM', next.enableLogCleanup ? 'AG 日志自动清理已开启' : 'AG 日志自动清理已关闭', 'tag-proxy');

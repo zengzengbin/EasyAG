@@ -139,6 +139,7 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
   };
 
   let llmCalls = 0;
+  let lastPayload = null;
   const service = new PredictiveInput({
     dataDir: tmp,
     settings,
@@ -146,6 +147,7 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
     events: { log() {}, publish() {} },
     transport: async (endpoint, body, opts) => {
       llmCalls++;
+      lastPayload = body;
       assert.equal(endpoint, 'https://apihub.agnes-ai.com/v1/chat/completions');
       assert.equal(body.model, 'agnes-3.0-flash');
       assert.equal(opts.apiKey, 'sk-test-secret-key-9999');
@@ -170,6 +172,8 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
   assert.equal(first.state, 'ready');
   assert.equal(first.suggestion, '好，运行浏览器回归测试');
   assert.equal(llmCalls, 1);
+  assert.equal(lastPayload.reasoning_effort, 'low', 'Default preset passes reasoning_effort=low');
+  assert.equal(lastPayload.max_tokens, 512);
 
   // Repeated polls on same turn hit cache with zero extra LLM requests
   const second = await service.suggest(CID, first.turnKey);
@@ -182,8 +186,18 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
   await service.suggest(CID);
   assert.equal(llmCalls, 2);
 
-  const connTest = await service.testConnection();
+  // Changing reasoningEffort + reset clears cache and omits reasoning_effort when set to empty string
+  settings.update({ predictiveReasoningEffort: '' });
+  service.reset();
+  await service.suggest(CID);
+  assert.equal(llmCalls, 3);
+  assert.equal('reasoning_effort' in lastPayload, false, 'Empty reasoningEffort omits field');
+
+  const connTest = await service.testConnection({ reasoningEffort: 'none' });
   assert.equal(connTest.ok, true);
+  assert.equal(connTest.reasoningEffort, 'none');
+  assert.equal(lastPayload.reasoning_effort, 'none');
+  assert.equal(lastPayload.max_tokens, 120);
   assert.equal(connTest.sample, '好，运行浏览器回归测试');
 
   service.clearApiKey();

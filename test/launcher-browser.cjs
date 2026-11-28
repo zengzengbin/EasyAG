@@ -21,7 +21,7 @@ async function main() {
     activeTarget: 'hub', phase: 'idle', port: 7890, enableProxy: true,
     enableI18n: true, enableContextMonitor: true, enableLogCleanup: true,
     enablePredictiveInput: true, predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
-    predictiveModel: 'agnes-3.0-flash', predictiveKeyConfigured: true, predictiveKeyMasked: 'sk-tes••••1234',
+    predictiveModel: 'agnes-3.0-flash', predictiveReasoningEffort: 'low', predictiveKeyConfigured: true, predictiveKeyMasked: 'sk-tes••••1234',
     clientRunning: false,
     targets: {
       hub: { exists: true, appExe: 'C:\\Synthetic\\Antigravity.exe' },
@@ -65,6 +65,7 @@ async function main() {
     if (route === '/api/predictive/config') {
       if (input.baseUrl) status.predictiveBaseUrl = input.baseUrl;
       if (input.model) status.predictiveModel = input.model;
+      if (typeof input.reasoningEffort === 'string') status.predictiveReasoningEffort = input.reasoningEffort;
       if (input.clearKey) { status.predictiveKeyConfigured = false; status.predictiveKeyMasked = ''; }
       else if (input.apiKey) { status.predictiveKeyConfigured = true; status.predictiveKeyMasked = 'sk-new••••9999'; }
       result = { ok: true, status };
@@ -219,19 +220,23 @@ async function main() {
     assert.ok(calls.some(call => call.route === '/api/accounts/capture'));
     // Predictive input toggle & settings modal: poll-safe input editing, connection test, and save.
     assert.equal(await evaluate("document.getElementById('predictiveInputToggle').checked"), true);
-    assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /agnes-3\.0-flash · Tab 采纳/);
+    assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /agnes-3\.0-flash · low · Tab 采纳/);
     await click('predictiveConfigBtn');
     await waitFor("document.getElementById('predictiveModal').style.display === 'flex'");
     assert.equal(await evaluate("document.getElementById('predictiveUrlInput').value"), 'https://apihub.agnes-ai.com/v1');
+    assert.equal(await evaluate("document.getElementById('predictiveEffortSelect').value"), 'low');
     await evaluate("document.getElementById('predictiveModelInput').value = 'custom-flash-v2'");
+    await evaluate("document.getElementById('predictiveEffortSelect').value = 'minimal'");
     await sleep(3200); // Cross status poll: modal inputs must not be overwritten!
     assert.equal(await evaluate("document.getElementById('predictiveModelInput').value"), 'custom-flash-v2');
+    assert.equal(await evaluate("document.getElementById('predictiveEffortSelect').value"), 'minimal');
     await click('testPredictiveBtn');
     await waitFor("document.getElementById('predictiveModalTip').textContent.includes('连接成功')");
+    assert.ok(calls.some(call => call.route === '/api/predictive/test' && call.input.reasoningEffort === 'minimal'));
     await click('savePredictiveBtn');
     await waitFor("document.getElementById('predictiveModal').style.display === 'none'");
-    assert.ok(calls.some(call => call.route === '/api/predictive/config' && call.input.model === 'custom-flash-v2'));
-    assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /custom-flash-v2 · Tab 采纳/);
+    assert.ok(calls.some(call => call.route === '/api/predictive/config' && call.input.model === 'custom-flash-v2' && call.input.reasoningEffort === 'minimal'));
+    assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /custom-flash-v2 · minimal · Tab 采纳/);
     console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings');
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch {} socket.close(); }

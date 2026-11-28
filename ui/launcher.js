@@ -18,6 +18,7 @@ let predictiveBusy = false;
 const predictiveState = {
   baseUrl: 'https://apihub.agnes-ai.com/v1',
   model: 'agnes-3.0-flash',
+  reasoningEffort: 'low',
   keyConfigured: false,
   keyMasked: ''
 };
@@ -206,6 +207,9 @@ function renderPredictiveUi(status = {}) {
   if (typeof status.predictiveModel === 'string' && status.predictiveModel) {
     predictiveState.model = status.predictiveModel;
   }
+  if (typeof status.predictiveReasoningEffort === 'string') {
+    predictiveState.reasoningEffort = status.predictiveReasoningEffort;
+  }
   if (typeof status.predictiveKeyConfigured === 'boolean') {
     predictiveState.keyConfigured = status.predictiveKeyConfigured;
   }
@@ -215,8 +219,9 @@ function renderPredictiveUi(status = {}) {
   const badge = element('predictiveStatusBadge');
   if (!badge) return;
   const localEndpoint = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(predictiveState.baseUrl || '');
+  const effortSuffix = predictiveState.reasoningEffort ? ` · ${predictiveState.reasoningEffort}` : '';
   badge.textContent = (predictiveState.keyConfigured || localEndpoint)
-    ? `${predictiveState.model || 'agnes-3.0-flash'} · Tab 采纳`
+    ? `${predictiveState.model || 'agnes-3.0-flash'}${effortSuffix} · Tab 采纳`
     : '未配置密钥 · 点右侧设置';
 }
 
@@ -827,6 +832,9 @@ function openPredictiveModal() {
   if (!modal) return;
   element('predictiveUrlInput').value = predictiveState.baseUrl || 'https://apihub.agnes-ai.com/v1';
   element('predictiveModelInput').value = predictiveState.model || 'agnes-3.0-flash';
+  if (element('predictiveEffortSelect')) {
+    element('predictiveEffortSelect').value = predictiveState.reasoningEffort ?? 'low';
+  }
   syncPredictiveKeyInputUi();
   setPredictiveTip('');
   modal.style.display = 'flex';
@@ -850,8 +858,9 @@ async function testPredictiveConnection() {
   try {
     const baseUrl = element('predictiveUrlInput').value.trim();
     const model = element('predictiveModelInput').value.trim();
+    const reasoningEffort = element('predictiveEffortSelect') ? element('predictiveEffortSelect').value : predictiveState.reasoningEffort;
     const apiKey = element('predictiveKeyInput').value.trim();
-    const res = await api.testPredictive({ baseUrl, model, ...(apiKey ? { apiKey } : {}) });
+    const res = await api.testPredictive({ baseUrl, model, reasoningEffort, ...(apiKey ? { apiKey } : {}) });
     setPredictiveTip(`✓ 连接成功 (${res.latencyMs}ms) · 预测示例：「${res.sample}」`, true);
   } catch (error) {
     setPredictiveTip(`✗ ${error.message || '连接测试失败'}`, false);
@@ -871,10 +880,12 @@ async function savePredictiveConfig() {
   try {
     const baseUrl = element('predictiveUrlInput').value.trim();
     const model = element('predictiveModelInput').value.trim();
+    const reasoningEffort = element('predictiveEffortSelect') ? element('predictiveEffortSelect').value : predictiveState.reasoningEffort;
     const apiKey = element('predictiveKeyInput').value.trim();
     const res = await api.configurePredictive({
       baseUrl,
       model,
+      reasoningEffort,
       ...(apiKey ? { apiKey } : {})
     });
     if (res?.status) renderStatus(res.status);
