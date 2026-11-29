@@ -197,6 +197,7 @@ function summarizeRecentSteps(steps, totalSteps, cascadeIdle = true) {
     if ((step.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' || step.type === 'CORTEX_STEP_TYPE_NOTIFY_USER')
       && step.status !== 'CORTEX_STEP_STATUS_CANCELED'
       && step.status !== 'CORTEX_STEP_STATUS_CANCELLED'
+      && !(step.type === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE' && Array.isArray(step.plannerResponse?.toolCalls) && step.plannerResponse.toolCalls.length > 0)
       && extractAssistantStepText(step, 80)) {
       lastAssistantIdx = i;
     }

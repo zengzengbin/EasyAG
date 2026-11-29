@@ -88,6 +88,17 @@ test('LanguageService.recentTurn incrementally pages trailing steps and rejects 
   // Mid-turn tool call added: warm incremental tailSteps runs without GetCascadeTrajectory, and reports idle=false.
   state.steps.push(
     { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { executionId: 'u-2' }, userInput: { items: [{ text: '同步吧' }] } },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: { executionId: 'p-mid' },
+      plannerResponse: { messageId: 'msg-mid', response: '我先运行检查命令确认状态。', toolCalls: [{ id: 'call-1', name: 'run_command' }] }
+    }
+  );
+  const midPlanner = await ls.recentTurn(CID, undefined, win);
+  assert.equal(midPlanner.idle, false, 'Mid-turn planner commentary carrying toolCalls must not trigger prediction');
+
+  state.steps.push(
     { type: 'CORTEX_STEP_TYPE_RUN_COMMAND', status: 'CORTEX_STEP_STATUS_DONE', metadata: { executionId: 'cmd-1' } }
   );
   const mid = await ls.recentTurn(CID, undefined, win);
@@ -103,7 +114,7 @@ test('LanguageService.recentTurn incrementally pages trailing steps and rejects 
   });
   const done = await ls.recentTurn(CID, undefined, win);
   assert.equal(done.idle, true);
-  assert.equal(done.turnKey, '5:msg-2');
+  assert.equal(done.turnKey, '6:msg-2');
   assert.equal(done.lastUserText, '同步吧');
   assert.equal(done.previousUserText, '帮我写好日志清理');
 });
@@ -365,10 +376,61 @@ test('CdpHub routes predictive-suggest and predictive-insert only for verified m
 
   emit(99, { type: 'predictive-suggest', requestId: '1', conversationId: CID }); // untrusted context ignored
   emit(3, { type: 'predictive-suggest', requestId: '2', conversationId: CID });
+  await new Promise(r => setTimeout(r, 30));
+  emit(3, { type: 'predictive-suggest', requestId: '3', conversationId: CID }); // within 900ms window -> throttled release
   emit(3, { type: 'predictive-insert', conversationId: CID, text: '提交当前修改' });
   await new Promise(r => setTimeout(r, 50));
 
-  assert.equal(received.length, 1);
+  assert.equal(received.length, 2);
   assert.match(received[0], /提交当前修改/);
+  assert.match(received[1], /"state":"throttled"/);
   assert.deepEqual(inserted, ['提交当前修改']);
+});
+
+test('CdpHub releases predictive pending lock with unavailable when onPredict throws', async t => {
+  const server = new WebSocket.Server({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const received = [];
+  let current;
+  const pageUrl = `http://127.0.0.1:${server.address().port}/c/${CID}`;
+  server.on('connection', socket => {
+    current = socket;
+    socket.on('message', raw => {
+      const req = JSON.parse(raw);
+      let result = {};
+      if (req.method === 'Page.getFrameTree') result = { frameTree: { frame: { id: 'main' } } };
+      if (req.method === 'Runtime.enable') {
+        socket.send(JSON.stringify({ method: 'Runtime.executionContextCreated', params: { context: { id: 5, auxData: { isDefault: true, frameId: 'main' } } } }));
+      }
+      if (req.method === 'Page.addScriptToEvaluateOnNewDocument') result = { identifier: 'pred-err' };
+      if (req.method === 'Runtime.evaluate' && req.params.expression.startsWith('({ href:')) {
+        result = { result: { value: { href: pageUrl, conversationId: CID, csrf: 'csrf_token_valid_123456' } } };
+      } else if (req.method === 'Runtime.evaluate' && req.params.expression.includes('__easyagPredictive')) {
+        received.push(req.params.expression);
+      }
+      socket.send(JSON.stringify({ id: req.id, result }));
+    });
+  });
+  const target = { type: 'page', url: pageUrl, webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/page` };
+  const hub = new CdpHub({
+    source: () => 'void 0',
+    onPredict: async () => { throw new Error('network boom'); },
+    discover: async () => [target]
+  });
+  t.after(async () => {
+    await hub.stop();
+    for (const s of server.clients) s.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+  hub.running = true;
+  await hub.tick();
+
+  current.send(JSON.stringify({
+    method: 'Runtime.bindingCalled',
+    params: { name: hub.binding, executionContextId: 5, payload: JSON.stringify({ type: 'predictive-suggest', requestId: '9', conversationId: CID }) }
+  }));
+  await new Promise(r => setTimeout(r, 50));
+
+  assert.equal(received.length, 1);
+  assert.match(received[0], /"state":"unavailable"/);
 });

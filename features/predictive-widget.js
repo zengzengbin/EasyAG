@@ -63,9 +63,16 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     for (const btn of box.querySelectorAll('button')) {
       if (!visible(btn) || btn.disabled) continue;
       const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.getAttribute('data-testid') || ''}`;
-      if (/\b(?:stop|cancel)\b|停止|取消生成|中断/i.test(label)) return true;
+      if (/\b(?:stop|cancel)\b|停止|终止|中断|取消(?:生成|执行|任务|并停止|\s*[(（])/i.test(label)) return true;
     }
     return false;
+  }
+
+  function retireActiveSuggestion() {
+    if (turnKey && turnKey !== acceptedTurnKey) {
+      dismissedTurnKey = turnKey;
+    }
+    suggestion = '';
   }
 
   function restorePlaceholder() {
@@ -159,8 +166,15 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
   }
 
   const onCompositionStart = () => { composing = true; render(); };
-  const onCompositionEnd = () => { composing = false; schedule(); };
-  const onInput = () => { schedule(); };
+  const onCompositionEnd = () => {
+    composing = false;
+    if (composer?.editor && !isEditorEmpty(composer.editor)) retireActiveSuggestion();
+    schedule();
+  };
+  const onInput = () => {
+    if (composer?.editor && !isEditorEmpty(composer.editor)) retireActiveSuggestion();
+    schedule();
+  };
 
   function bindEditor(editor) {
     if (boundEditor === editor) return;
@@ -213,6 +227,12 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     const changed = composer?.editor !== found.editor || node?.parentElement !== parent;
     composer = found;
     bindEditor(found.editor);
+    if (isGeneratingDom(found)) {
+      retireActiveSuggestion();
+      turnKey = null;
+      pending = null;
+      lastFetch = 0;
+    }
     if (!node) createNode();
     if (!node.isConnected || changed) {
       restorePlaceholder();
@@ -251,15 +271,14 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     pending = null;
     if (result.state === 'ready' && typeof result.suggestion === 'string' && result.suggestion && result.turnKey) {
       turnKey = result.turnKey;
-      suggestion = result.suggestion;
-    } else if (result.state === 'waiting') {
+      suggestion = (result.turnKey === acceptedTurnKey || result.turnKey === dismissedTurnKey) ? '' : result.suggestion;
+    } else if (result.state === 'throttled') {
+      // Released pending lock so the next poll interval can retry without waiting 16s.
+    } else if (result.state === 'waiting' || result.state === 'unavailable' || result.state === 'disabled' || result.state === 'unconfigured') {
       turnKey = null;
       suggestion = '';
     } else if ((result.state === 'empty' || result.state === 'stale') && result.turnKey) {
       turnKey = result.turnKey;
-      suggestion = '';
-    } else if (result.state === 'disabled' || result.state === 'unconfigured') {
-      turnKey = null;
       suggestion = '';
     }
     render();
@@ -287,10 +306,30 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     });
   }
 
+  function onPointerDown(event) {
+    const box = composer?.row?.parentElement;
+    const ed = composer?.editor;
+    if (!box || !ed || isEditorEmpty(ed)) return;
+    const btn = event.target?.closest?.('button');
+    if (!btn || !box.contains(btn) || btn === composer.anchor || btn.closest('#easyag-context-monitor')) return;
+    retireActiveSuggestion();
+    turnKey = null;
+    pending = null;
+    lastFetch = 0;
+  }
+
   function onKeyDown(event) {
     const ed = composer?.editor;
     if (!ed || !(event.target === ed || ed.contains(event.target))) return;
     if (event.isComposing || event.keyCode === 229 || composing) {
+      render();
+      return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !isEditorEmpty(ed)) {
+      retireActiveSuggestion();
+      turnKey = null;
+      pending = null;
+      lastFetch = 0;
       render();
       return;
     }
@@ -322,6 +361,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
   }
 
   doc.addEventListener('keydown', onKeyDown, true);
+  doc.addEventListener('pointerdown', onPointerDown, true);
   win.addEventListener('resize', schedule);
   observer = new win.MutationObserver(records => {
     if (records.some(r => r.target !== node && !node?.contains(r.target))) schedule();
@@ -344,6 +384,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
       observer.disconnect();
       resizeObserver?.disconnect();
       doc.removeEventListener('keydown', onKeyDown, true);
+      doc.removeEventListener('pointerdown', onPointerDown, true);
       win.removeEventListener('resize', schedule);
       delete win.__easyagPredictive;
     }

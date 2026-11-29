@@ -168,7 +168,18 @@ class CdpHub {
   }
 
   async predict(connection, contextId, event) {
-    if (connection.predictBusy || Date.now() - (connection.predictAt || 0) < 900) return;
+    const targetCid = event.conversationId.toLowerCase();
+    const release = state => {
+      if (!this.running || !connection.contexts.has(contextId)) return;
+      void connection.command('Runtime.evaluate', {
+        contextId,
+        expression: `window.__easyagPredictive?.receive(${JSON.stringify(event.requestId)}, ${JSON.stringify({ conversationId: targetCid, state, turnKey: null, suggestion: '' })});`
+      }).catch(() => {});
+    };
+    if (connection.predictBusy || Date.now() - (connection.predictAt || 0) < 900) {
+      release('throttled');
+      return;
+    }
     connection.predictBusy = true;
     connection.predictAt = Date.now();
     const generation = connection.injectGeneration;
@@ -177,19 +188,20 @@ class CdpHub {
       this.sessionCsrf = sessionCsrfToken(location.result?.value?.csrf) || this.sessionCsrf;
       const href = location.result?.value?.href;
       if (!this.running || !connection.contexts.has(contextId) || !validTarget({ type: 'page', url: href,
-        webSocketDebuggerUrl: connection.url }, Number(new URL(connection.url).port))) return;
+        webSocketDebuggerUrl: connection.url }, Number(new URL(connection.url).port))) { release('unavailable'); return; }
       const page = new URL(href), initial = new URL(connection.pageUrl);
       if (page.origin !== initial.origin || page.protocol !== initial.protocol
-        || location.result?.value?.conversationId !== event.conversationId.toLowerCase()) return;
+        || location.result?.value?.conversationId !== targetCid) { release('throttled'); return; }
       const knownTurnKey = typeof event.knownTurnKey === 'string' ? event.knownTurnKey.slice(0, 160) : '';
-      const result = await this.onPredict(event.conversationId.toLowerCase(), knownTurnKey);
+      const result = await this.onPredict(targetCid, knownTurnKey);
       if (!this.running || generation !== connection.injectGeneration || !connection.contexts.has(contextId)) return;
       const payload = JSON.stringify(result);
-      if (payload.length > 4096) return;
+      if (payload.length > 4096) { release('unavailable'); return; }
       await connection.command('Runtime.evaluate', { contextId,
-        expression: `if (location.href === ${JSON.stringify(href)} && (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}) === ${JSON.stringify(event.conversationId.toLowerCase())}) window.__easyagPredictive?.receive(${JSON.stringify(event.requestId)}, ${payload});` });
-    } catch { /* Predictive input is optional; never interrupt localization. */ }
-    finally { connection.predictBusy = false; }
+        expression: `if (location.href === ${JSON.stringify(href)} && (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}) === ${JSON.stringify(targetCid)}) window.__easyagPredictive?.receive(${JSON.stringify(event.requestId)}, ${payload});` });
+    } catch {
+      release('unavailable');
+    } finally { connection.predictBusy = false; }
   }
 
   async insertText(connection, contextId, event) {

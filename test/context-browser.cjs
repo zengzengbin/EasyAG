@@ -31,11 +31,11 @@ async function main() {
     button{white-space:nowrap;background:#333;color:#eee;border:1px solid #555;padding:5px}#send{margin-left:auto}
   </style></head><body><div class="antigravity-agent-side-panel"><div class="composer" id="${ide ? 'antigravity.agentSidePanelInputBox' : 'composer'}"><div class="editor-wrap"><div id="editor" contenteditable="true" role="combobox" aria-expanded="false">Synthetic host; no real conversation.</div><p id="native-placeholder">输入任何内容</p></div>
   <div id="actions"><button data-testid="model-selector-trigger">Model selection</button><button id="send">Send</button></div></div></div>
-  <script>window.calls=[];window.predTurn='1:m1';window.predText='运行测试并同步到交付目录';
+  <script>window.calls=[];window.predState='ready';window.predTurn='1:m1';window.predText='运行测试并同步到交付目录';window.predDelay=0;
   window.sample=(event)=>({conversationId:event.conversationId,state:'live',sampledAt:Date.now(),context:{usedTokens:110000,maxTokens:256000,usedFraction:110000/256000,compactionCount:1,model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'},speed:{tokensPerSecond:52,ttftSeconds:0.7,basis:'response',model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'}});
   window.ideOwner={props:{cascadeId:'${id}'}};
   if (${ide}) document.querySelector('.antigravity-agent-side-panel').__k={__k:[{__e:document.getElementById('antigravity.agentSidePanelInputBox'),__:ideOwner}]};
-  const bridge=event=>{calls.push(event);if(event.type==='context-metrics')queueMicrotask(()=>window.__easyagContext?.receive(event.requestId,sample(event)));if(event.type==='predictive-suggest')queueMicrotask(()=>window.__easyagPredictive?.receive(event.requestId,{conversationId:event.conversationId,state:'ready',turnKey:window.predTurn,suggestion:window.predText}));};
+  const bridge=event=>{calls.push(event);if(event.type==='context-metrics')queueMicrotask(()=>window.__easyagContext?.receive(event.requestId,sample(event)));if(event.type==='predictive-suggest'){const reply=()=>window.__easyagPredictive?.receive(event.requestId,{conversationId:event.conversationId,state:window.predState||'ready',turnKey:window.predTurn,suggestion:window.predText});if(window.predDelay>0)setTimeout(reply,window.predDelay);else queueMicrotask(reply);}};
   const readCid=${ide ? `(win,doc)=>(${currentConversationId.toString()})(win,doc,'ide')` : 'undefined'};
   (${installContextWidget.toString()})(window,document,true,bridge,readCid);
   (${installPredictiveWidget.toString()})(window,document,true,bridge,readCid);</script></body></html>`;
@@ -142,6 +142,39 @@ async function main() {
     await sleep(100);
     assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true);
     assert.equal(await evaluate("document.getElementById('native-placeholder').style.visibility"), '');
+    // Regression: when user ignores prediction (neither Tab nor Escape), types manually, submits,
+    // and AI completes the next turn, the previous turn's prediction must never flash or linger
+    // (including while the next turn's prediction is still loading or returns unavailable).
+    await evaluate("window.predState='ready';window.predTurn='3:m3';window.predText='上一轮旧预测词';window.predDelay=0");
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.shadowRoot?.getElementById('ghost-text')?.textContent === '上一轮旧预测词' && !document.getElementById('easyag-predictive-input').hidden")) break;
+      await sleep(120);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false);
+    await evaluate("document.getElementById('editor').focus()");
+    await socket.command('Input.insertText', { text: '我自己输入的新问题' });
+    await sleep(80);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Manual typing hides and retires current turn suggestion');
+    await evaluate("window.predDelay=450;window.predState='unavailable'");
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await evaluate("document.getElementById('editor').textContent=''");
+    await sleep(80);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Old suggestion never flashes right after Enter clears editor');
+    await evaluate("(()=>{const b=document.createElement('button');b.id='stop-gen';b.setAttribute('aria-label','停止生成');b.textContent='Stop';document.getElementById('actions').appendChild(b);})()");
+    await sleep(150);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true);
+    await evaluate("document.getElementById('stop-gen').remove()");
+    await sleep(80);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Old suggestion never flashes when AI finishes next turn');
+    await sleep(520);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Unavailable response on next turn never leaves old suggestion visible');
+    await evaluate("window.predDelay=0;window.predState='ready';window.predTurn='4:m4';window.predText='下一轮全新预测词'");
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.shadowRoot?.getElementById('ghost-text')?.textContent === '下一轮全新预测词' && !document.getElementById('easyag-predictive-input').hidden")) break;
+      await sleep(120);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').shadowRoot.getElementById('ghost-text').textContent"), '下一轮全新预测词');
     await evaluate(`(${installPredictiveWidget.toString()})(window,document,false,()=>{})`);
     assert.equal(await evaluate("Boolean(document.getElementById('easyag-predictive-input'))"), false);
     console.log(`PASS: ${ide ? 'IDE Trusted Types and same-URL switching' : 'desktop routing'}, context ring, details, close/reopen, Escape/outside click, narrow recovery, native hit targets, predictive ghost text + Tab/Escape and cleanup`);
