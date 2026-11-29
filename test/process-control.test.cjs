@@ -46,7 +46,7 @@ function fixture() {
   const session = new Session({ settings: { get: () => ({ port: 7890 }) }, desktop: {
     resolveTarget: () => target, running: async () => false,
     stop: async () => { calls.push('stop'); return { ok: true }; }
-  }, events: { publish() {}, log() {} }, cdp: { port: 9333, stop: async () => calls.push('detach'), start: () => calls.push('attach') }, host: { hide() {} }, spawnProcess: () => {
+  }, events: { publish() {}, log() {} }, cdp: { port: 9333, stop: async () => calls.push('detach'), start: () => calls.push('attach') }, host: { hide() {} }, probeProxy: async () => true, spawnProcess: () => {
     calls.push('spawn'); const child = new EventEmitter(); child.pid = 123; child.exitCode = null;
     process.nextTick(() => child.emit('spawn')); return child;
   } });

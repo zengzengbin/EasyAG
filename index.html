@@ -319,6 +319,21 @@
       </div></div>
     </div>
   </div>
+  <div class="modal-backdrop" id="proxyModal" style="display:none;">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="proxyModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="proxyModalTitle">本地代理未就绪</div>
+        <button type="button" class="modal-close-btn" data-action="dismiss-proxy" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" id="proxyModalDesc" role="alert"></p>
+      </div>
+      <div class="modal-foot"><div class="modal-foot-right">
+        <button type="button" class="btn-modal-cancel" data-action="dismiss-proxy" id="proxyCancelBtn">知道了</button>
+        <button type="button" class="btn-path-action btn-save" data-action="retry-proxy-launch" id="proxyRetryBtn">重新检测并启动</button>
+      </div></div>
+    </div>
+  </div>
   <div class="modal-backdrop" id="accountModal" style="display:none;">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
       <div class="modal-head">

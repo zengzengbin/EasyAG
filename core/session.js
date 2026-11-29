@@ -1,9 +1,9 @@
 const { spawn } = require('node:child_process');
-const { buildProxyLaunch } = require('../features/proxy');
+const { buildProxyLaunch, probeProxyPort, COMMON_PROXY_PORTS } = require('../features/proxy');
 
 class Session {
-  constructor({ settings, desktop, cdp, events, host, testMode = false, spawnProcess = spawn, onStart = () => {}, onStop = () => {} }) {
-    Object.assign(this, { settings, desktop, cdp, events, host, testMode, spawnProcess, onStart, onStop });
+  constructor({ settings, desktop, cdp, events, host, testMode = false, spawnProcess = spawn, probeProxy = probeProxyPort, onStart = () => {}, onStop = () => {} }) {
+    Object.assign(this, { settings, desktop, cdp, events, host, testMode, spawnProcess, probeProxy, onStart, onStop });
     this.phase = 'idle';
     this.child = null;
     this.closed = false;
@@ -51,6 +51,10 @@ class Session {
       if (isRunning) throw Object.assign(new Error(`检测到已有 ${target.name} 进程，请先退出；如窗口已经关闭，可清理后重新启动。`), { code: 'PROCESS_CONFLICT' });
       if (this.closed || generation !== this.generation) throw new Error('启动已取消');
       const settings = this.settings.get();
+      if (settings.enableProxy !== false && !this.testMode) {
+        await this.assertProxyReachable(settings.port);
+        if (this.closed || generation !== this.generation) throw new Error('启动已取消');
+      }
       this.activeTarget = target;
       if (target.profile && this.cdp) this.cdp.profile = target.profile;
       if (this.cdp) this.cdp.target = target.id;
@@ -91,6 +95,17 @@ class Session {
       this.events.log('SYSTEM', error.message, 'tag-alert');
       return { ok: false, error: error.message, code: error.code || 'LAUNCH_FAILED' };
     }
+  }
+
+  async assertProxyReachable(port) {
+    if (await this.probeProxy(port)) return;
+    const candidates = COMMON_PROXY_PORTS.filter(candidate => candidate !== port);
+    const results = await Promise.all(candidates.map(candidate => this.probeProxy(candidate)));
+    const alternatives = candidates.filter((_, index) => results[index]);
+    const hint = alternatives.length
+      ? `检测到 ${alternatives.join(' / ')} 端口可用，请切换端口后重试。`
+      : '请先打开代理软件（Mihomo / Clash Verge / v2rayN 等），或关闭「免 TUN 进程代理」改用直连。';
+    throw Object.assign(new Error(`本地代理 127.0.0.1:${port} 无法连接，已阻止启动。${hint}`), { code: 'PROXY_UNREACHABLE' });
   }
 
   async cleanAndLaunch() {

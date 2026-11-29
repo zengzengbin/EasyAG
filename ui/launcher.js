@@ -377,12 +377,27 @@ async function launch() {
     renderPhase('error');
     report(error);
     if (error.code === 'PROCESS_CONFLICT') showProcessModal();
+    else if (error.code === 'PROXY_UNREACHABLE') showProxyModal(error.message);
     else if (error.code === 'TARGET_NOT_FOUND') {
       pathModalDismissed = false;
       showPathModal(true, `无法启动 ${activeTargetName}`, error.message);
     }
   }
   finally { launchPending = false; }
+}
+
+function showProxyModal(message) {
+  element('proxyModalDesc').textContent = message || '';
+  element('proxyModal').style.display = 'flex';
+  element('proxyRetryBtn').focus();
+}
+function dismissProxyModal() {
+  const modal = element('proxyModal');
+  if (modal) modal.style.display = 'none';
+}
+async function retryProxyLaunch() {
+  dismissProxyModal();
+  await launch();
 }
 
 function showProcessModal() {
@@ -1285,6 +1300,8 @@ async function refreshTokenUsage() {
 
 const actions = {
   'dismiss-process': dismissProcessModal,
+  'dismiss-proxy': dismissProxyModal,
+  'retry-proxy-launch': retryProxyLaunch,
   'clean-process': cleanProcesses,
   launch,
   hide: () => api.hide(),
@@ -1351,11 +1368,14 @@ for (const id of ['modalCloseBtn', 'modalCancelBtn']) {
 element('processModal')?.addEventListener('click', event => {
   if (event.target === element('processModal')) dismissProcessModal();
 });
+element('proxyModal')?.addEventListener('click', event => {
+  if (event.target === element('proxyModal')) dismissProxyModal();
+});
 element('pathModal')?.addEventListener('click', event => {
   if (event.target === element('pathModal')) dismissPathModal();
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissAccountModal(); dismissPredictiveModal(); }
+  if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissProxyModal(); dismissAccountModal(); dismissPredictiveModal(); }
 });
 element('accountModal')?.addEventListener('click', event => {
   if (event.target === element('accountModal')) dismissAccountModal();

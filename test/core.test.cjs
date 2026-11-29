@@ -19,6 +19,7 @@ function sessionFixture({ spawnError = false, alreadyRunning = false } = {}) {
     desktop: { locate: () => ({ exists: true, appExe: 'test' }), running: async () => alreadyRunning },
     cdp: { port: 9333, start: () => calls.push('cdp'), stop: async () => calls.push('stop-cdp') },
     events: { log() {}, publish() {} }, host: { hide() {} },
+    probeProxy: async () => true,
     spawnProcess() { calls.push('spawn'); process.nextTick(() => child.emit(spawnError ? 'error' : 'spawn', new Error('spawn failed'))); return child; }
   });
   return { session, child, calls };
@@ -61,6 +62,46 @@ test('An already open AG is not re-spawned on launch', async () => {
   const running = sessionFixture({ alreadyRunning: true });
   assert.equal((await running.session.launch()).ok, false);
   assert.equal(running.calls.includes('spawn'), false);
+});
+
+test('Launch is blocked with PROXY_UNREACHABLE when the local proxy port is closed', async () => {
+  const { session, calls } = sessionFixture();
+  const probed = [];
+  session.probeProxy = async port => { probed.push(port); return port === 7897; };
+  const res = await session.launch();
+  assert.equal(res.ok, false);
+  assert.equal(res.code, 'PROXY_UNREACHABLE');
+  assert.match(res.error, /127\.0\.0\.1:7890/);
+  assert.match(res.error, /7897/, 'should suggest an open common port');
+  assert.equal(calls.includes('spawn'), false);
+  assert.equal(session.phase, 'error');
+  assert.equal(probed[0], 7890);
+  session.probeProxy = async () => false;
+  const none = await session.launch();
+  assert.equal(none.code, 'PROXY_UNREACHABLE');
+  assert.match(none.error, /打开代理软件/);
+  session.probeProxy = async () => true;
+  assert.equal((await session.launch()).ok, true);
+  assert.equal(calls.includes('spawn'), true);
+});
+
+test('Direct connection mode skips the proxy port probe', async () => {
+  const { session, calls } = sessionFixture();
+  session.settings = { get: () => ({ port: 7890, enableProxy: false }) };
+  session.probeProxy = async () => { throw new Error('must not probe'); };
+  assert.equal((await session.launch()).ok, true);
+  assert.equal(calls.includes('spawn'), true);
+});
+
+test('probeProxyPort detects listening and closed local ports', async () => {
+  const net = require('node:net');
+  const { probeProxyPort } = require('../features/proxy');
+  const server = net.createServer(socket => socket.destroy());
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  assert.equal(await probeProxyPort(port), true);
+  await new Promise(resolve => server.close(resolve));
+  assert.equal(await probeProxyPort(port, { timeoutMs: 500 }), false);
 });
 
 test('onStop callback runs when AG exits but not when EasyAG closes', async () => {
@@ -140,6 +181,7 @@ test('Session supports selecting Antigravity IDE and handles target-specific lau
     cdp: { port: 9333, start: () => calls.push('cdp'), stop: async () => calls.push('stop-cdp') },
     events: { log(cat, msg) { calls.push(msg); }, publish() {} },
     host: { hide() {} },
+    probeProxy: async () => true,
     spawnProcess(exe, args, opts) {
       calls.push({ exe, args, opts });
       process.nextTick(() => child.emit('spawn'));

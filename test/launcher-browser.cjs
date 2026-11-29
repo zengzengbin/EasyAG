@@ -30,6 +30,7 @@ async function main() {
   };
   let failLaunch = false;
   let conflict = false;
+  let proxyDown = false;
   let cleanupFails = false;
   // 可变账号状态：switch 路由翻转 active，用于断言切号后 UI 面板确实刷新。
   const accountsState = {
@@ -82,6 +83,7 @@ async function main() {
       }
     }
     if (route === '/api/launch' && failLaunch) { res.statusCode = 409; result = { ok: false, error: 'Synthetic launch failure', code: 'TARGET_NOT_FOUND' }; }
+    if (route === '/api/launch' && proxyDown) { res.statusCode = 409; result = { ok: false, code: 'PROXY_UNREACHABLE', error: '本地代理 127.0.0.1:7890 无法连接，已阻止启动。' }; }
     if (route === '/api/launch' && conflict) { res.statusCode = 409; result = { ok: false, code: 'PROCESS_CONFLICT', error: '已有 AG 进程' }; }
     if (route === '/api/clean-and-launch' && cleanupFails) { res.statusCode = 409; result = { ok: false, code: 'CLEANUP_FAILED', error: '进程未退出' }; }
     if (route === '/api/accounts') result = accountsState;
@@ -195,6 +197,14 @@ async function main() {
     assert.ok(calls.some(call => call.route === '/api/launch'));
     assert.equal(await evaluate("document.getElementById('targetIdeBtn').disabled"), true);
     await waitFor("document.body.dataset.uiState === 'idle'");
+    proxyDown = true;
+    await click('launchBtn');
+    await waitFor("document.getElementById('proxyModal').style.display === 'flex'");
+    assert.ok((await evaluate("document.getElementById('proxyModalDesc').textContent")).includes('无法连接'));
+    assert.equal(await evaluate("document.getElementById('processModal').style.display"), 'none');
+    await click('proxyCancelBtn');
+    await waitFor("document.getElementById('proxyModal').style.display === 'none'");
+    proxyDown = false;
     conflict = true;
     await click('launchBtn');
     await waitFor("document.getElementById('processModal').style.display === 'flex'");
