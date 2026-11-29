@@ -301,15 +301,35 @@ async function main() {
     assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').textContent"), /Gemini 4 Carbon.*2 挡.*7M.*70\.0%/);
     await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').click()");
     assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), false);
+    assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group .token-effort-count').textContent"), /收起/);
     assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-group:first-child .token-effort-row').length"), 2);
     assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group:first-child .token-effort-row').textContent"), /High.*60 次.*5\.6M.*80\.0%/);
+    // Clicking the model row again collapses its effort breakdown back
+    await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').click()");
+    assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), true);
+    assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group .token-effort-count').textContent"), /2 挡/);
+    await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').click()");
+
+    // Sub-sections (按模型区分 / 按天汇总) can each be collapsed & re-expanded independently
     assert.equal(await evaluate("document.getElementById('tokenDailyCountMeta').textContent"), '近 30 天 · 2 天');
     assert.equal(await evaluate("document.querySelectorAll('#tokenDailyList .token-day-row').length"), 2);
     assert.match(await evaluate("document.querySelector('#tokenDailyList .token-day-row').textContent"), /2026-11-29.*今日.*1\.25M/);
+    await click('tokenModelsCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('tokenModelsSection').classList.contains('is-collapsed')"), true);
+    await click('tokenModelsCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('tokenModelsSection').classList.contains('is-collapsed')"), false);
+    await click('tokenDailyCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('tokenDailySection').classList.contains('is-collapsed')"), true);
+    await click('tokenDailyCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('tokenDailySection').classList.contains('is-collapsed')"), false);
+
     await click('refreshTokenUsageBtn');
     await waitFor("document.getElementById('tokenUsageCard').classList.contains('is-collapsed') === false");
     assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), false);
     assert.ok(calls.some(call => call.route === '/api/token-usage/refresh'));
+    // Bottom collapse button retracts the entire Token Usage panel
+    await click('tokensBottomCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), true);
     await click('accountsCollapseBtn');
     await click('logsCollapseBtn');
     assert.equal(await evaluate("document.getElementById('accountsCard').classList.contains('is-collapsed')"), true);

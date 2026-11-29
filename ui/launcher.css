@@ -1419,6 +1419,16 @@ body {
 
 /* 本机 Token 统计面板 */
 .tokens-panel { flex-shrink: 0; }
+.tokens-panel:not(.is-collapsed) > .panel-head {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--card-bg);
+  margin: -9px -10px 0;
+  padding: 9px 10px 7px;
+  border-radius: 9px 9px 0 0;
+  border-bottom: 1px solid var(--panel-rule);
+}
 .tokens-panel #tokenUsageHeadline {
   font-family: var(--mono);
   font-size: 11.5px;
@@ -1430,8 +1440,7 @@ body {
   border-radius: 4px;
 }
 .token-usage-body {
-  padding-top: 6px;
-  border-top: 1px solid var(--panel-rule);
+  padding-top: 2px;
   gap: 9px;
 }
 .token-kpi-grid {
@@ -1506,8 +1515,33 @@ body {
   padding-bottom: 4px;
   border-bottom: 1px solid var(--panel-rule);
 }
-.token-section-title { font-size: 10px; font-weight: 700; color: var(--text-muted); }
-.token-section-meta { font-family: var(--mono); font-size: 8.5px; color: var(--text-dark); }
+.token-section.is-collapsed .token-section-head {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.token-section.is-collapsed .token-model-list,
+.token-section.is-collapsed .token-daily-list {
+  display: none;
+}
+.token-section-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.token-sub-collapse-btn {
+  padding: 1px 5px;
+  font-size: 9px;
+}
+.token-section-title { font-size: 10px; font-weight: 700; color: var(--text-muted); flex: 0 0 auto; }
+.token-section-meta {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  color: var(--text-dark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .token-model-list,
 .token-daily-list {
   display: flex;
@@ -1695,15 +1729,31 @@ body {
   color: var(--text-dark);
   font-variant-numeric: tabular-nums;
 }
+.token-foot-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
 .token-foot-note {
   font-size: 8.5px;
   color: var(--text-dark);
   line-height: 1.4;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.token-bottom-collapse-btn {
+  flex: 0 0 auto;
+  align-self: center;
 }
 
 @media (max-width: 480px) {
   body { padding: 9px 10px; gap: 8px; }
   .panel { padding: 8px; }
+  .tokens-panel:not(.is-collapsed) > .panel-head {
+    margin: -8px -8px 0;
+    padding: 8px 8px 6px;
+  }
   .accounts-panel .account-item { grid-template-columns: 22px minmax(0, 1fr) auto; gap: 6px; }
   .accounts-panel .account-item-actions .account-btn { width: 20px; height: 20px; }
   .system-note { max-width: 150px; }

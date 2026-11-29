@@ -213,22 +213,37 @@
         </div>
       </div>
       <div class="token-breakdown-grid">
-        <div class="token-section">
-          <div class="token-section-head">
+        <div class="token-section" id="tokenModelsSection">
+          <div class="token-section-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokenModels">
             <span class="token-section-title">按模型区分</span>
-            <span class="token-section-meta" id="tokenModelCountMeta">点模型展开思考强度</span>
+            <div class="token-section-side">
+              <span class="token-section-meta" id="tokenModelCountMeta">点模型展开思考强度</span>
+              <button type="button" class="collapse-btn token-sub-collapse-btn" id="tokenModelsCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenModels" aria-expanded="true" title="收起或展开按模型区分列表">
+                <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+              </button>
+            </div>
           </div>
           <div class="token-model-list" id="tokenModelList"></div>
         </div>
-        <div class="token-section">
-          <div class="token-section-head">
+        <div class="token-section" id="tokenDailySection">
+          <div class="token-section-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokenDaily">
             <span class="token-section-title">按天汇总</span>
-            <span class="token-section-meta" id="tokenDailyCountMeta">近 30 天 · 0 天</span>
+            <div class="token-section-side">
+              <span class="token-section-meta" id="tokenDailyCountMeta">近 30 天 · 0 天</span>
+              <button type="button" class="collapse-btn token-sub-collapse-btn" id="tokenDailyCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenDaily" aria-expanded="true" title="收起或展开按天汇总列表">
+                <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+              </button>
+            </div>
           </div>
           <div class="token-daily-list" id="tokenDailyList"></div>
         </div>
       </div>
-      <div class="token-foot-note">口径说明：采用本地持久化累加账本，清理或删除 brain 目录不影响累计与模型统计（按天汇总展示近 30 天）；按设备汇总所有登录账号用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
+      <div class="token-foot-bar">
+        <div class="token-foot-note">口径说明：采用本地持久化累加账本，清理或删除 brain 目录不影响累计与模型统计（按天汇总展示近 30 天）；按设备汇总所有登录账号用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
+        <button type="button" class="collapse-btn token-bottom-collapse-btn" id="tokensBottomCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokens" title="收起本机 Token 统计面板">
+          <span>收起面板</span><span class="collapse-chevron">▴</span>
+        </button>
+      </div>
     </div>
   </section>
 

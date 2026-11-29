@@ -27,10 +27,12 @@ const COLLAPSE_PANELS = {
   accounts: { cardId: 'accountsCard', btnId: 'accountsCollapseBtn' },
   system: { cardId: 'systemCard', btnId: 'systemCollapseBtn' },
   tokens: { cardId: 'tokenUsageCard', btnId: 'tokensCollapseBtn' },
+  tokenModels: { cardId: 'tokenModelsSection', btnId: 'tokenModelsCollapseBtn' },
+  tokenDaily: { cardId: 'tokenDailySection', btnId: 'tokenDailyCollapseBtn' },
   logs: { cardId: 'advancedPanel', btnId: 'logsCollapseBtn' }
 };
-// 每次打开均回到清爽默认态：仅账号矩阵展开，链路与界面 / Token 统计 / 运行日志默认收起。
-const collapsedState = { accounts: false, system: true, tokens: true, logs: true };
+// 每次打开均回到清爽默认态：仅账号矩阵展开，链路与界面 / Token 统计 / 运行日志默认收起；Token 内部两子栏默认展开并可单独收起。
+const collapsedState = { accounts: false, system: true, tokens: true, tokenModels: false, tokenDaily: false, logs: true };
 const expandedModelFamilies = new Set();
 let tokenUsageBusy = false;
 let lastTokenUsageAt = 0;
@@ -69,8 +71,15 @@ function toggleCollapse(control) {
   if (!key || !(key in COLLAPSE_PANELS)) return;
   collapsedState[key] = !collapsedState[key];
   applyCollapseState(key);
-  if (key === 'tokens' && !collapsedState.tokens && Date.now() - lastTokenUsageAt > 15000) {
-    void loadTokenUsage();
+  if (key === 'tokens') {
+    if (!collapsedState.tokens && Date.now() - lastTokenUsageAt > 15000) {
+      void loadTokenUsage();
+    } else if (collapsedState.tokens) {
+      const card = element('tokenUsageCard');
+      if (card && card.getBoundingClientRect().top < 0) {
+        card.scrollIntoView({ block: 'nearest' });
+      }
+    }
   }
   if (key === 'logs' && !collapsedState.logs && consoleBox) {
     consoleBox.scrollTop = consoleBox.scrollHeight;
@@ -89,6 +98,11 @@ function toggleModelEfforts(control) {
   control.setAttribute('aria-expanded', String(expanded));
   const chevron = control.querySelector('.token-model-chevron');
   if (chevron) chevron.textContent = expanded ? '▾' : '▸';
+  const badge = control.querySelector('.token-effort-count');
+  if (badge) {
+    const count = badge.dataset.effortCount || '';
+    badge.textContent = expanded ? '收起 ▴' : `${count} 挡 ▾`;
+  }
 }
 
 function updateSystemSummaryUi() {
@@ -1100,7 +1114,8 @@ function renderTokenUsage(data = {}) {
         if (efforts.length > 0) {
           const countBadge = document.createElement('span');
           countBadge.className = 'token-effort-count';
-          countBadge.textContent = `${efforts.length} 挡`;
+          countBadge.dataset.effortCount = String(efforts.length);
+          countBadge.textContent = isExpanded ? '收起 ▴' : `${efforts.length} 挡 ▾`;
           headLeft.appendChild(countBadge);
         }
 
