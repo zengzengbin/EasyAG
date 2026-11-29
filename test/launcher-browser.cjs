@@ -303,6 +303,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-group:first-child .token-effort-row').length"), 2);
     assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group:first-child .token-effort-row').textContent"), /High.*60 次.*5\.6M.*80\.0%/);
+    assert.equal(await evaluate("document.getElementById('tokenDailyCountMeta').textContent"), '近 30 天 · 2 天');
     assert.equal(await evaluate("document.querySelectorAll('#tokenDailyList .token-day-row').length"), 2);
     assert.match(await evaluate("document.querySelector('#tokenDailyList .token-day-row').textContent"), /2026-11-29.*今日.*1\.25M/);
     await click('refreshTokenUsageBtn');

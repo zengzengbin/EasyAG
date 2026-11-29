@@ -99,3 +99,39 @@ test('TokenUsage groups models with effort breakdown and preserves persistent le
   assert.equal(afterNew.summary.totalTokens, 115000);
   assert.equal(afterNew.models[0].efforts.length, 3);
 });
+
+test('TokenUsage daily breakdown caps at the recent 30 days while keeping cumulative total and model history', t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-token-daily30-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dataDir = path.join(tmp, 'data');
+  const brainDir = path.join(tmp, 'brain');
+  fs.mkdirSync(dataDir, { recursive: true });
+
+  // Local today (UTC+8) = 2026-11-29; recent 30 days = 2026-10-31 .. 2026-11-29 (inclusive)
+  const fixedNow = Date.parse('2026-11-29T04:00:00Z');
+  const rows = [];
+  for (let delta = 0; delta < 35; delta++) {
+    const ts = new Date(Date.UTC(2026, 10, 29 - delta, 2, 0, 0)).toISOString();
+    rows.push({
+      step_index: delta + 1,
+      type: 'PLANNER_RESPONSE',
+      created_at: ts,
+      model: 'gemini-4-carbon-medium',
+      input_tokens: 1000,
+      cache_read_tokens: 0,
+      output_tokens: 0
+    });
+  }
+  writeTranscript(brainDir, 'conv-35days', rows);
+
+  const service = new TokenUsage({ dataDir, brainDir, now: () => fixedNow, tzOffsetMinutes: 480 });
+  const res = service.collect();
+
+  assert.equal(res.summary.totalTokens, 35000, 'Cumulative total keeps all 35 days');
+  assert.equal(res.models[0].totalTokens, 35000, 'Model breakdown keeps all 35 days');
+  assert.equal(res.summary.last30dTokens, 30000);
+  assert.equal(res.daily.length, 30, 'Daily list only aggregates up to the recent 30 days');
+  assert.equal(res.daily[0].date, '2026-11-29');
+  assert.equal(res.daily[29].date, '2026-10-31');
+  assert.equal(res.daily.some(d => d.date === '2026-10-30'), false);
+});

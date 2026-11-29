@@ -1023,7 +1023,7 @@ function tokenBreakdownTitle(item) {
 
 function renderTokenUsage(data = {}) {
   const s = data.summary || {};
-  const daily = Array.isArray(data.daily) ? data.daily : [];
+  const daily = (Array.isArray(data.daily) ? data.daily : []).slice(0, 30);
   const models = Array.isArray(data.models) ? data.models : [];
 
   const headline = element('tokenUsageHeadline');
@@ -1177,14 +1177,14 @@ function renderTokenUsage(data = {}) {
     }
   }
 
-  if (element('tokenDailyCountMeta')) element('tokenDailyCountMeta').textContent = `共 ${daily.length} 天`;
+  if (element('tokenDailyCountMeta')) element('tokenDailyCountMeta').textContent = `近 30 天 · ${daily.length} 天`;
   const dailyList = element('tokenDailyList');
   if (dailyList) {
     dailyList.replaceChildren();
     if (!daily.length) {
       const empty = document.createElement('div');
       empty.className = 'token-empty';
-      empty.textContent = '暂无按天统计记录';
+      empty.textContent = '近 30 天暂无按天统计记录';
       dailyList.appendChild(empty);
     } else {
       const maxDay = Math.max(1, ...daily.map(d => Number(d.totalTokens) || 0));

@@ -4,6 +4,7 @@ const path = require('node:path');
 const { readJson, writeJson } = require('../core/storage');
 
 const LEDGER_SCHEMA = 2;
+const MAX_DAILY_DAYS = 30;
 const EFFORT_LABELS = {
   xhigh: 'XHigh',
   high: 'High',
@@ -281,18 +282,18 @@ class TokenUsage {
         if (b.d >= since30dKey && b.d <= todayKey) {
           summary.last30dTokens += total;
           summary.last30dCalls += calls;
-        }
 
-        let dayRow = dailyMap.get(b.d);
-        if (!dayRow) {
-          dayRow = { date: b.d, totalTokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, calls: 0 };
-          dailyMap.set(b.d, dayRow);
+          let dayRow = dailyMap.get(b.d);
+          if (!dayRow) {
+            dayRow = { date: b.d, totalTokens: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, calls: 0 };
+            dailyMap.set(b.d, dayRow);
+          }
+          dayRow.totalTokens += total;
+          dayRow.inputTokens += input;
+          dayRow.cacheReadTokens += cacheRead;
+          dayRow.outputTokens += output;
+          dayRow.calls += calls;
         }
-        dayRow.totalTokens += total;
-        dayRow.inputTokens += input;
-        dayRow.cacheReadTokens += cacheRead;
-        dayRow.outputTokens += output;
-        dayRow.calls += calls;
 
         const parsedModel = parseModelAndEffort(b.m);
         let familyRow = familyMap.get(parsedModel.familyKey);
@@ -339,7 +340,9 @@ class TokenUsage {
       }
     }
 
-    const daily = [...dailyMap.values()].sort((a, b) => b.date.localeCompare(a.date));
+    const daily = [...dailyMap.values()]
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, MAX_DAILY_DAYS);
     const models = [...familyMap.values()]
       .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.calls - a.calls) || a.model.localeCompare(b.model))
       .map(family => {
