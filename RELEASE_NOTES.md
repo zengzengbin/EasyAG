@@ -1,56 +1,45 @@
-# EasyAG v4.1.0（Windows x64）
+# EasyAG v4.2.0 (Windows x64)
 
-EasyAG 的首个公开 Windows 便携版。基于 MIT 开源的 EasyAntigravity 二次开发，聚焦多账号切换、可逆汉化和本地启动增强。
+[简体中文](#简体中文) · [English](#english)
 
-## 本次包含
+---
 
-### 多账号
+## 简体中文
 
-- Windows DPAPI 加密的账号档案（token 不落明文）。
-- 一键切换账号：停净 Antigravity → 写回凭证 → 自动重启。
-- 账号别名、备注、最近使用时间。
-- 账号档案导入/导出（导出文件含凭证，请勿分享）。
-- 兼容 AG 2.33 起不再写 `id_token_email` 的凭证格式。
+EasyAG v4.2.0 Windows x64 便携版发布。在多账号一键切换、可逆汉化与上下文圆环基础上，新增**多账号双池实时额度**、**AG 聊天预测输入**、**本机 Token 持久化累加账本**、**免 TUN 代理启动前端口预检**与**退出进程树彻底清理**。
 
-### 启动与界面
+### 新增与改进（相对 v4.1.0）
 
-- 免 TUN 进程代理，支持 7890 / 7897 / 10808 和自定义端口。
-- 桌面版 / IDE 版启动目标切换。
-- 可逆中文界面翻译（桌面版，CDP 注入）。
-- 只读上下文圆环与输出速度详情。
-- 进程冲突清理与重新启动。
+- **多账号实时额度双框**：手动点击「刷新额度」按账号直查 `Claude/GPT 周 N%` 与 `Gemini 周 N%` 双框着色标签（悬停查看 5h / 每周剩余比例与重置时间）；支持免 TUN 本地代理 CONNECT 隧道、并行请求加速、`access_token` 内存缓存及 60s 冷却防连点，无后台静默轮询。
+- **AG 聊天预测输入（Ghost Text）**：支持接入任意 OpenAI 兼容轻量模型（可配 Base URL、模型名、思考强度 `reasoning_effort` 与独立加密域外的本机密钥 `predictive-secret.json`）；仅在对话刚完成回复时触发预测，于输入框展示浅灰预测词（`Tab` 一键上屏、`Esc` 忽略，手动输入/发送/跨轮自动淘汰旧词，翻阅历史旧会话静默跳过）。
+- **本机 Token 持久化累加账本**：只读汇总本机全部账号的 `transcript.jsonl` 用量至持久化累加账本（清理 `brain` 目录不丢历史、零对话正文落盘）；按模型底座全量聚合，点击模型可展开 `XHigh / High / Medium / Low` 思考强度二级分布，「按天汇总」展示近 30 天并支持顶栏吸顶与多级随处收起。
+- **上下文圆环增量化与压缩统计**：适配 AG 2.34+ 会话令牌获取；改为 8 条尾部锚点增量采样（稳态耗时 ~11ms），圆环悬停与详情卡片新增会话自动压缩次数（`已压缩 N 次`），切号面板刷新死锁已修复。
+- **清爽四面板与进程治理**：默认仅展开「账号矩阵」，其余三面板清爽收起并显示单行状态摘要；开启免 TUN 代理时启动前先 TCP 探测本地代理端口，未就绪即弹窗拦截；退出 EasyAG 时连带清理同安装目录的 `Antigravity.exe`（含孤儿 `sidecar_sdk`）与 `language_server*.exe`。
 
-### 维护
+### 下载与安装
 
-- AG 日志自动清理（仅 AG 未运行时，删除超过 64MB 的 `.log`）。
-- 系统托盘驻留。
-- 自编译 Tauri 原生壳，Windows x64 便携包。
+下载 `EasyAG-v4.2.0-windows-x64.zip`，解压到可写目录后运行 `EasyAntigravity.exe`。请完整保留同级目录中的 `WebView2Loader.dll`、`easyag-node.exe` 和 `backend\`。
 
-## 明确不包含
+---
 
-- 额度看板 / 额度窗口（已移除，不请求额度接口）
-- 自动换号 / 额度池化
-- token 直连 Google / 多账号 API 中继
-- 自动更新 / 热更新
-- macOS / Linux
+## English
 
-## 下载与安装
+EasyAG v4.2.0 portable release for Windows 10/11 x64. Building on DPAPI-encrypted multi-account switching, reversible Chinese localization, and the context ring, v4.2.0 introduces **dual-pool live quota chips**, **predictive chat ghost-text input**, **a persistent local Token ledger**, **pre-launch proxy port preflight**, and **full process-tree cleanup on exit**.
 
-下载 `EasyAG-v4.1.0-windows-x64.zip`，解压后运行 `EasyAntigravity.exe`。必须保留同目录的 `WebView2Loader.dll`、`easyag-node.exe` 和 `backend\`。
+### Highlights Since v4.1.0
 
-系统要求：Windows 10/11 x64、Microsoft Edge WebView2 Runtime。
+- **Dual-Pool Live Quota Chips**: Manually click "Refresh Quota" (`刷新额度`) to inspect per-account `Claude/GPT` and `Gemini` weekly remaining percentages with color-coded chips and hover tooltips (5h + weekly windows & reset times), local HTTP CONNECT proxy support, parallelized lookup, in-memory token caching, and a 60s cooldown guard (no background polling).
+- **Predictive Chat Input (Ghost Text)**: Connect any OpenAI-compatible lightweight endpoint (`/chat/completions` with configurable `reasoning_effort`; API key isolated in `predictive-secret.json` and never exposed to AG's DOM or logs). Generates next-step suggestions only when a reply freshly completes — press `Tab` to accept, `Esc` to dismiss; automatically retires stale suggestions on manual typing/submission and skips old historical sessions.
+- **Persistent Local Token Ledger**: Read-only aggregation of local Antigravity `transcript.jsonl` logs into a monotonically-increasing ledger (`token-usage-ledger.json`, zero conversation text persisted, survives `brain` cleanup). Groups usage by base model family with expandable reasoning-effort tiers (`XHigh / High / Medium / Low`) plus a recent 30-day daily breakdown.
+- **Incremental Context Ring & Compaction Counter**: Compatible with AG 2.34+ session CSRF tokens; 8-entry tail-anchored incremental sampling (~11ms steady-state) and automatic context compaction count display on Desktop & IDE.
+- **Clean 4-Panel Dashboard, Proxy Preflight & Process Hygiene**: Opens cleanly with only Account Matrix expanded by default; pre-checks `127.0.0.1:<port>` TCP reachability before launching under TUN-free proxy mode; terminates orphaned `sidecar_sdk` and `language_server` processes cleanly when exiting EasyAG.
 
-## 安全提示
+### Installation
 
-- 发布包未做代码签名，SmartScreen 可能提示未知发布者；请核对 SHA-256。
-- 多账号轮换可能违反 Google 服务条款，存在账号风险；请只使用自己的账号。
-- EasyAG 不提供代理节点、不共享账号、不上传凭证。
+Download `EasyAG-v4.2.0-windows-x64.zip`, extract all files to a writable folder, and run `EasyAntigravity.exe` (keep `WebView2Loader.dll`, `easyag-node.exe`, and `backend\` alongside the executable).
 
-## 校验
+---
 
-SHA-256（zip）：见 GitHub Release 页面。
+## Checksum / 校验
 
-## 致谢
-
-- 上游：https://github.com/DSDS-CMHL/EasyAntigravity （MIT）
-- 汉化词典与上下文监控参考见 README 致谢。
+SHA-256 (`EasyAG-v4.2.0-windows-x64.zip`): See GitHub Release notes.

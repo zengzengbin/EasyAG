@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $name = 'EasyAG-4.1.0-windows-x64'
+          $name = 'EasyAG-4.2.0-windows-x64'
           $stage = Join-Path 'dist-tauri' $name
           New-Item -ItemType Directory -Path $stage | Out-Null
           $release = 'src-tauri/target/x86_64-pc-windows-msvc/release'
@@ -74,7 +74,7 @@ jobs:
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
-          name: EasyAG-4.1.0-windows-x64
-          path: EasyAG-4.1.0-windows-x64.zip
+          name: EasyAG-4.2.0-windows-x64
+          path: EasyAG-4.2.0-windows-x64.zip
           if-no-files-found: error
           retention-days: 14

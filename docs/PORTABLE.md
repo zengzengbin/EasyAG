@@ -4,7 +4,7 @@ EasyAG 当前只发布 Windows 10/11 x64 便携包，不需要安装 Node.js、R
 
 ## 安装
 
-1. 从 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.1.0-windows-x64.zip`。
+1. 从 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.2.0-windows-x64.zip`。
 2. 解压到可写目录，例如 `D:\EasyAG`，不要直接在压缩包里运行。
 3. 确认 `EasyAntigravity.exe`、`WebView2Loader.dll`、`easyag-node.exe`、`backend\` 在同一目录。
 4. 双击 `EasyAntigravity.exe`。
@@ -23,17 +23,18 @@ EasyAG 当前只发布 Windows 10/11 x64 便携包，不需要安装 Node.js、R
 - 修改别名/备注：`✎`；导出档案：`↗`（含凭证，勿分享）；删除档案：`×`。
 - 汉化、上下文圆环只在 Antigravity 由 EasyAG 启动时生效。已有 Antigravity 进程时，使用“清理并重新启动”。
 
-关闭窗口只会隐藏到托盘，不会退出；彻底退出请右键托盘图标选择“退出应用”。EasyAG 退出不会强制关闭其他 Antigravity 进程。
+关闭窗口只会隐藏到托盘，不会退出；彻底退出请右键托盘图标选择“退出应用”（退出 EasyAG 时会连带清理运行中的 Antigravity 及其后台进程树）。
 
 ## 用户数据
 
-- 设置、日志、账号档案：`%LOCALAPPDATA%\com.easyag.launcher.tauri\`
-- 账号档案由 Windows DPAPI 以当前用户身份加密；明文头不含 token。
+- 设置、日志、账号档案、额度缓存、Token 账本与预测模型密钥：`%LOCALAPPDATA%\com.easyag.launcher.tauri\`
+- 账号档案由 Windows DPAPI 以当前用户身份加密；明文头不含 token。预测输入 API Key 独立存于 `predictive-secret.json`，Token 账本仅存聚合数值、不保存对话正文。
 - 升级程序不需要删除用户数据；卸载时可手动删除上述目录。
 
-## 额度窗口
+## 实时额度与统计
 
-额度看板已按作者决定移除，当前版本不展示额度、不请求额度接口、不生成额度缓存。需要查看额度请直接使用 Antigravity 界面。
+- 点击账号面板底部的“刷新额度”可手动获取各账号 `Claude/GPT` 与 `Gemini` 周剩余百分比（含 60s 冷却保护，无后台自动轮询）。
+- “TOKEN 统计”面板只读汇总本机历史对话的输入 / 缓存读取 / 输出 Token（按模型底座、思考强度与近 30 天维度聚合）。
 
 ## 安全与风险
 
