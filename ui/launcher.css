@@ -1107,13 +1107,13 @@ body {
 }
 @media (min-width: 700px) {
   .command-deck { grid-template-columns: minmax(0, 1fr) minmax(170px, .72fr); align-items: center; }
-  .dashboard {
+  .dashboard.dual-open {
     grid-template-columns: minmax(0, 1.3fr) minmax(250px, 1fr);
     grid-template-areas: "accounts system";
     align-items: start;
   }
-  .accounts-panel { grid-area: accounts; }
-  .system-panel { grid-area: system; }
+  .dashboard.dual-open .accounts-panel { grid-area: accounts; }
+  .dashboard.dual-open .system-panel { grid-area: system; }
 }
 
 /* 通用面板：细线分隔，不用统一阴影卡片 */
@@ -1266,6 +1266,16 @@ body {
 }
 
 /* 链路与界面 */
+.system-summary-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.system-body {
+  padding-top: 4px;
+  border-top: 1px solid var(--panel-rule);
+}
 .system-list { display: flex; flex-direction: column; }
 .system-row {
   display: flex;
@@ -1513,7 +1523,7 @@ body {
   font-size: 10px;
   color: var(--text-dark);
 }
-.token-model-row,
+.token-model-group,
 .token-day-row {
   display: flex;
   flex-direction: column;
@@ -1521,8 +1531,94 @@ body {
   padding: 4px 2px;
   border-bottom: 1px dashed var(--panel-rule);
 }
-.token-model-row:last-child,
+.token-model-group:last-child,
 .token-day-row:last-child { border-bottom: 0; }
+.token-model-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 3px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+.token-model-trigger:hover { background: var(--surface-subtle); }
+.token-model-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.token-model-chevron {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text-dark);
+  width: 10px;
+  text-align: center;
+  flex: 0 0 auto;
+}
+.token-effort-count {
+  font-family: var(--mono);
+  font-size: 8px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--panel-rule);
+  color: var(--text-dark);
+  flex: 0 0 auto;
+}
+.token-effort-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 5px 0 2px 9px;
+  padding: 4px 4px 2px 9px;
+  border-left: 2px solid var(--panel-rule);
+}
+.token-model-group.is-collapsed .token-effort-list { display: none; }
+.token-effort-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.token-effort-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.token-effort-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 650;
+  color: var(--text-muted);
+}
+.token-effort-calls {
+  font-size: 8.5px;
+  font-weight: 400;
+  color: var(--text-dark);
+}
+.token-effort-metrics {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.token-effort-total { font-weight: 650; color: var(--text-main); }
+.token-effort-share {
+  font-size: 8.5px;
+  color: var(--primary);
+}
+.token-effort-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
 .token-row-top {
   display: flex;
   align-items: baseline;

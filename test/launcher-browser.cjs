@@ -110,8 +110,33 @@ async function main() {
           { date: '2026-11-28', totalTokens: 8750000, inputTokens: 1300000, cacheReadTokens: 7000000, outputTokens: 450000, calls: 102 }
         ],
         models: [
-          { model: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', totalTokens: 7000000, inputTokens: 1000000, cacheReadTokens: 5700000, outputTokens: 300000, calls: 80, share: 0.7 },
-          { model: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', totalTokens: 3000000, inputTokens: 500000, cacheReadTokens: 2300000, outputTokens: 200000, calls: 40, share: 0.3 }
+          {
+            model: 'gemini-4-carbon',
+            label: 'Gemini 4 Carbon',
+            totalTokens: 7000000,
+            inputTokens: 1000000,
+            cacheReadTokens: 5700000,
+            outputTokens: 300000,
+            calls: 80,
+            share: 0.7,
+            efforts: [
+              { effort: 'high', label: 'High', totalTokens: 5600000, inputTokens: 800000, cacheReadTokens: 4560000, outputTokens: 240000, calls: 60, shareOfModel: 0.8, shareOfTotal: 0.56 },
+              { effort: 'medium', label: 'Medium', totalTokens: 1400000, inputTokens: 200000, cacheReadTokens: 1140000, outputTokens: 60000, calls: 20, shareOfModel: 0.2, shareOfTotal: 0.14 }
+            ]
+          },
+          {
+            model: 'claude-opus-5-5',
+            label: 'Claude Opus 5.5',
+            totalTokens: 3000000,
+            inputTokens: 500000,
+            cacheReadTokens: 2300000,
+            outputTokens: 200000,
+            calls: 40,
+            share: 0.3,
+            efforts: [
+              { effort: 'high', label: 'High', totalTokens: 3000000, inputTokens: 500000, cacheReadTokens: 2300000, outputTokens: 200000, calls: 40, shareOfModel: 1.0, shareOfTotal: 0.3 }
+            ]
+          }
         ]
       };
     }
@@ -258,23 +283,37 @@ async function main() {
     await waitFor("document.getElementById('predictiveModal').style.display === 'none'");
     assert.ok(calls.some(call => call.route === '/api/predictive/config' && call.input.model === 'custom-flash-v2' && call.input.reasoningEffort === 'minimal'));
     assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /custom-flash-v2 · minimal · Tab 采纳/);
-    // Token usage panel (default collapsed) & collapsible accounts/logs panels
-    await waitFor("document.getElementById('tokenUsageHeadline').textContent.includes('今日 1.25M · 累计 10M')");
+    // Clean default collapse states: system, tokens and logs start collapsed; accounts starts open
+    assert.equal(await evaluate("document.getElementById('accountsCard').classList.contains('is-collapsed')"), false);
+    assert.equal(await evaluate("document.getElementById('systemCard').classList.contains('is-collapsed')"), true);
     assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), true);
+    assert.equal(await evaluate("document.getElementById('advancedPanel').classList.contains('is-collapsed')"), true);
+    assert.match(await evaluate("document.getElementById('systemSummaryText').textContent"), /代理 :7890 · 汉化 · 圆环 · 预测 · 清日志/);
+    await click('systemCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('systemCard').classList.contains('is-collapsed')"), false);
+
+    // Token usage panel: expand panel -> models grouped by base family -> expand effort breakdown (default collapsed)
+    await waitFor("document.getElementById('tokenUsageHeadline').textContent.includes('今日 1.25M · 累计 10M')");
     await click('tokensCollapseBtn');
     assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), false);
-    assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-row').length"), 2);
-    assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-row').textContent"), /Gemini 4 Carbon \(High\).*70\.0%/);
+    assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-group').length"), 2);
+    assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), true);
+    assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').textContent"), /Gemini 4 Carbon.*2 挡.*7M.*70\.0%/);
+    await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').click()");
+    assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), false);
+    assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-group:first-child .token-effort-row').length"), 2);
+    assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group:first-child .token-effort-row').textContent"), /High.*60 次.*5\.6M.*80\.0%/);
     assert.equal(await evaluate("document.querySelectorAll('#tokenDailyList .token-day-row').length"), 2);
     assert.match(await evaluate("document.querySelector('#tokenDailyList .token-day-row').textContent"), /2026-11-29.*今日.*1\.25M/);
     await click('refreshTokenUsageBtn');
     await waitFor("document.getElementById('tokenUsageCard').classList.contains('is-collapsed') === false");
+    assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), false);
     assert.ok(calls.some(call => call.route === '/api/token-usage/refresh'));
     await click('accountsCollapseBtn');
     await click('logsCollapseBtn');
     assert.equal(await evaluate("document.getElementById('accountsCard').classList.contains('is-collapsed')"), true);
-    assert.equal(await evaluate("document.getElementById('advancedPanel').classList.contains('is-collapsed')"), true);
-    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings, collapsible panels & token usage');
+    assert.equal(await evaluate("document.getElementById('advancedPanel').classList.contains('is-collapsed')"), false);
+    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings, 4-panel clean collapse defaults & 2-level model/effort token ledger');
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch {} socket.close(); }
     if (browser.exitCode === null) browser.kill();

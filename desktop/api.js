@@ -124,7 +124,7 @@ function createApi(app) {
       }
       if (method === 'POST' && route === '/api/token-usage/refresh') {
         const data = await readBody(request);
-        return json(response, app.tokenUsage.collect({ forceRebuild: Boolean(data.force) }));
+        return json(response, app.tokenUsage.collect({ forceRescan: Boolean(data.force) }));
       }
       if (method === 'POST' && route === '/api/accounts/capture') {
         const data = await readBody(request);

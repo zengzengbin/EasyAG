@@ -3,13 +3,14 @@ const os = require('node:os');
 const path = require('node:path');
 const { readJson, writeJson } = require('../core/storage');
 
-const CACHE_SCHEMA = 1;
+const LEDGER_SCHEMA = 2;
 const EFFORT_LABELS = {
   xhigh: 'XHigh',
   high: 'High',
   medium: 'Medium',
   low: 'Low',
-  minimal: 'Minimal'
+  minimal: 'Minimal',
+  none: 'None'
 };
 
 function defaultBrainDir() {
@@ -49,30 +50,70 @@ function normalizeModelId(raw) {
   return cleaned || 'unknown';
 }
 
-function formatModelLabel(modelId) {
-  const id = normalizeModelId(modelId);
-  if (id === 'unknown') return '未标注（子代理/早期记录）';
-  let base = id;
-  let suffix = '';
-  const tieredMatch = base.match(/^(.*)-tiered-(xhigh|high|medium|low|minimal)$/);
-  if (tieredMatch) {
-    base = tieredMatch[1];
-    suffix = ` (Tiered ${EFFORT_LABELS[tieredMatch[2]]})`;
-  } else {
-    const effortMatch = base.match(/^(.*)-(xhigh|high|medium|low|minimal)$/);
-    if (effortMatch) {
-      base = effortMatch[1];
-      suffix = ` (${EFFORT_LABELS[effortMatch[2]]})`;
-    }
-  }
+function formatBaseModelName(baseId) {
+  let base = String(baseId || '').trim().toLowerCase();
+  if (!base || base === 'unknown') return '未标注（子代理/早期记录）';
   base = base.replace(/^(claude-(?:opus|sonnet|haiku))-(\d+)-(\d+)$/, '$1-$2.$3');
+  base = base.replace(/^(gemini)-(\d+)-(\d+)(?=-|$)/, '$1-$2.$3');
   base = base.replace(/^(gpt)-(\d+)-(\d+)$/, '$1-$2.$3');
   const words = base.split(/[-_]+/).filter(Boolean).map(token => {
     if (token === 'gpt' || token === 'o1' || token === 'o3' || token === 'o4') return token.toUpperCase();
     if (/^\d/.test(token)) return token;
     return token[0].toUpperCase() + token.slice(1);
   });
-  return (words.join(' ') || id) + suffix;
+  return words.join(' ') || baseId;
+}
+
+function parseModelAndEffort(rawModel) {
+  const id = normalizeModelId(rawModel);
+  if (id === 'unknown') {
+    return {
+      familyKey: 'unknown',
+      familyLabel: '未标注（子代理/早期记录）',
+      effortKey: 'unrecorded',
+      effortLabel: '未记录强度'
+    };
+  }
+  const tieredMatch = id.match(/^(.*)-tiered-(xhigh|high|medium|low|minimal|none)$/);
+  if (tieredMatch && tieredMatch[1]) {
+    const level = tieredMatch[2];
+    return {
+      familyKey: tieredMatch[1],
+      familyLabel: formatBaseModelName(tieredMatch[1]),
+      effortKey: `tiered-${level}`,
+      effortLabel: `Tiered ${EFFORT_LABELS[level]}`
+    };
+  }
+  const effortMatch = id.match(/^(.*)-(xhigh|high|medium|low|minimal|none)$/);
+  if (effortMatch && effortMatch[1]) {
+    const level = effortMatch[2];
+    return {
+      familyKey: effortMatch[1],
+      familyLabel: formatBaseModelName(effortMatch[1]),
+      effortKey: level,
+      effortLabel: EFFORT_LABELS[level]
+    };
+  }
+  return {
+    familyKey: id,
+    familyLabel: formatBaseModelName(id),
+    effortKey: 'default',
+    effortLabel: '默认挡位'
+  };
+}
+
+function formatModelLabel(modelId) {
+  const parsed = parseModelAndEffort(modelId);
+  if (parsed.familyKey === 'unknown' || parsed.effortKey === 'default') return parsed.familyLabel;
+  return `${parsed.familyLabel} (${parsed.effortLabel})`;
+}
+
+function sumBucketTokens(buckets) {
+  let total = 0;
+  for (const b of buckets || []) {
+    total += safeTokenInt(b.i) + safeTokenInt(b.c) + safeTokenInt(b.o);
+  }
+  return total;
 }
 
 function parseTranscriptBuckets(content, fallbackMs, tzOffsetMinutes = null) {
@@ -115,32 +156,40 @@ class TokenUsage {
     this.brainDir = brainDir;
     this.now = now;
     this.tzOffsetMinutes = tzOffsetMinutes;
-    this.cacheFile = dataDir ? path.join(dataDir, 'token-usage-cache.json') : null;
-    this.memCache = null;
+    this.ledgerFile = dataDir ? path.join(dataDir, 'token-usage-ledger.json') : null;
+    this.legacyCacheFile = dataDir ? path.join(dataDir, 'token-usage-cache.json') : null;
+    this.memLedger = null;
   }
 
-  _loadCache() {
-    if (this.memCache) return this.memCache;
-    const loaded = this.cacheFile ? readJson(this.cacheFile, null) : null;
-    if (loaded && loaded.schema === CACHE_SCHEMA && loaded.brainDir === this.brainDir
+  _loadLedger() {
+    if (this.memLedger) return this.memLedger;
+    const loaded = this.ledgerFile ? readJson(this.ledgerFile, null) : null;
+    if (loaded && loaded.schema === LEDGER_SCHEMA
       && loaded.tzOffsetMinutes === this.tzOffsetMinutes
       && loaded.entries && typeof loaded.entries === 'object') {
-      this.memCache = loaded;
-    } else {
-      this.memCache = { schema: CACHE_SCHEMA, brainDir: this.brainDir, tzOffsetMinutes: this.tzOffsetMinutes, entries: {} };
+      this.memLedger = loaded;
+      return this.memLedger;
     }
-    return this.memCache;
+    // Migrate previous v1 cache if present so already-scanned sessions are kept
+    const legacy = this.legacyCacheFile ? readJson(this.legacyCacheFile, null) : null;
+    const migratedEntries = (legacy && legacy.tzOffsetMinutes === this.tzOffsetMinutes && legacy.entries && typeof legacy.entries === 'object')
+      ? { ...legacy.entries }
+      : {};
+    this.memLedger = { schema: LEDGER_SCHEMA, tzOffsetMinutes: this.tzOffsetMinutes, entries: migratedEntries };
+    if (this.legacyCacheFile && fs.existsSync(this.legacyCacheFile)) {
+      if (this.ledgerFile) {
+        try { writeJson(this.ledgerFile, this.memLedger); } catch {}
+      }
+      try { fs.rmSync(this.legacyCacheFile, { force: true }); } catch {}
+    }
+    return this.memLedger;
   }
 
-  collect({ forceRebuild = false } = {}) {
-    if (forceRebuild) {
-      this.memCache = { schema: CACHE_SCHEMA, brainDir: this.brainDir, tzOffsetMinutes: this.tzOffsetMinutes, entries: {} };
-    }
-    const cache = this._loadCache();
-    const prevEntries = cache.entries || {};
-    const nextEntries = {};
-    let dirty = Boolean(forceRebuild);
-    let conversationCount = 0;
+  collect({ forceRescan = false } = {}) {
+    const ledger = this._loadLedger();
+    // Append-only ledger: keep all previously recorded conversations even if brain/ is deleted later.
+    const mergedEntries = { ...(ledger.entries || {}) };
+    let dirty = false;
 
     if (this.brainDir && fs.existsSync(this.brainDir)) {
       let dirEntries = [];
@@ -152,26 +201,26 @@ class TokenUsage {
         try { stat = fs.statSync(transcriptPath); } catch { continue; }
         if (!stat.isFile()) continue;
         const sig = `${stat.size}:${Math.floor(stat.mtimeMs)}`;
-        const cached = prevEntries[dirent.name];
-        if (!forceRebuild && cached && cached.sig === sig && Array.isArray(cached.buckets)) {
-          nextEntries[dirent.name] = cached;
-        } else {
-          let content = '';
-          try { content = fs.readFileSync(transcriptPath, 'utf8'); } catch { continue; }
-          const buckets = parseTranscriptBuckets(content, stat.mtimeMs, this.tzOffsetMinutes);
-          nextEntries[dirent.name] = { sig, buckets };
+        const existing = mergedEntries[dirent.name];
+        if (!forceRescan && existing && existing.sig === sig && Array.isArray(existing.buckets)) {
+          continue;
+        }
+        let content = '';
+        try { content = fs.readFileSync(transcriptPath, 'utf8'); } catch { continue; }
+        const freshBuckets = parseTranscriptBuckets(content, stat.mtimeMs, this.tzOffsetMinutes);
+        const freshTotal = sumBucketTokens(freshBuckets);
+        const prevTotal = existing ? sumBucketTokens(existing.buckets) : 0;
+        // Never shrink an already-recorded conversation if a file was truncated/cleared
+        if (!existing || freshTotal >= prevTotal) {
+          mergedEntries[dirent.name] = { sig, buckets: freshBuckets };
           dirty = true;
         }
-        if (nextEntries[dirent.name].buckets.length > 0) conversationCount++;
       }
     }
 
-    if (!dirty && Object.keys(prevEntries).length !== Object.keys(nextEntries).length) {
-      dirty = true;
-    }
-    cache.entries = nextEntries;
-    if (dirty && this.cacheFile) {
-      try { writeJson(this.cacheFile, cache); } catch { /* Cache persistence is optional. */ }
+    ledger.entries = mergedEntries;
+    if (dirty && this.ledgerFile) {
+      try { writeJson(this.ledgerFile, ledger); } catch { /* Ledger persistence failure must not block UI. */ }
     }
 
     const nowMs = this.now();
@@ -196,10 +245,15 @@ class TokenUsage {
       totalCalls: 0
     };
     const dailyMap = new Map();
-    const modelMap = new Map();
+    const familyMap = new Map();
+    let conversationCount = 0;
 
-    for (const entry of Object.values(nextEntries)) {
-      for (const b of entry.buckets || []) {
+    for (const entry of Object.values(mergedEntries)) {
+      const buckets = entry?.buckets || [];
+      if (buckets.some(b => (safeTokenInt(b.i) + safeTokenInt(b.c) + safeTokenInt(b.o)) > 0)) {
+        conversationCount++;
+      }
+      for (const b of buckets) {
         const input = safeTokenInt(b.i);
         const cacheRead = safeTokenInt(b.c);
         const output = safeTokenInt(b.o);
@@ -240,39 +294,74 @@ class TokenUsage {
         dayRow.outputTokens += output;
         dayRow.calls += calls;
 
-        let modelRow = modelMap.get(b.m);
-        if (!modelRow) {
-          modelRow = {
-            model: b.m,
-            label: formatModelLabel(b.m),
+        const parsedModel = parseModelAndEffort(b.m);
+        let familyRow = familyMap.get(parsedModel.familyKey);
+        if (!familyRow) {
+          familyRow = {
+            model: parsedModel.familyKey,
+            label: parsedModel.familyLabel,
             totalTokens: 0,
             inputTokens: 0,
             cacheReadTokens: 0,
             outputTokens: 0,
             calls: 0,
-            share: 0
+            share: 0,
+            effortMap: new Map()
           };
-          modelMap.set(b.m, modelRow);
+          familyMap.set(parsedModel.familyKey, familyRow);
         }
-        modelRow.totalTokens += total;
-        modelRow.inputTokens += input;
-        modelRow.cacheReadTokens += cacheRead;
-        modelRow.outputTokens += output;
-        modelRow.calls += calls;
+        familyRow.totalTokens += total;
+        familyRow.inputTokens += input;
+        familyRow.cacheReadTokens += cacheRead;
+        familyRow.outputTokens += output;
+        familyRow.calls += calls;
+
+        let effortRow = familyRow.effortMap.get(parsedModel.effortKey);
+        if (!effortRow) {
+          effortRow = {
+            effort: parsedModel.effortKey,
+            label: parsedModel.effortLabel,
+            totalTokens: 0,
+            inputTokens: 0,
+            cacheReadTokens: 0,
+            outputTokens: 0,
+            calls: 0,
+            shareOfModel: 0,
+            shareOfTotal: 0
+          };
+          familyRow.effortMap.set(parsedModel.effortKey, effortRow);
+        }
+        effortRow.totalTokens += total;
+        effortRow.inputTokens += input;
+        effortRow.cacheReadTokens += cacheRead;
+        effortRow.outputTokens += output;
+        effortRow.calls += calls;
       }
     }
 
     const daily = [...dailyMap.values()].sort((a, b) => b.date.localeCompare(a.date));
-    const models = [...modelMap.values()]
+    const models = [...familyMap.values()]
       .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.calls - a.calls) || a.model.localeCompare(b.model))
-      .map(item => ({
-        ...item,
-        share: summary.totalTokens > 0 ? item.totalTokens / summary.totalTokens : 0
-      }));
+      .map(family => {
+        const efforts = [...family.effortMap.values()]
+          .sort((a, b) => (b.totalTokens - a.totalTokens) || (b.calls - a.calls) || a.effort.localeCompare(b.effort))
+          .map(ef => ({
+            ...ef,
+            shareOfModel: family.totalTokens > 0 ? ef.totalTokens / family.totalTokens : 0,
+            shareOfTotal: summary.totalTokens > 0 ? ef.totalTokens / summary.totalTokens : 0
+          }));
+        const { effortMap, ...rest } = family;
+        return {
+          ...rest,
+          share: summary.totalTokens > 0 ? family.totalTokens / summary.totalTokens : 0,
+          efforts
+        };
+      });
 
     return {
       ok: true,
       scope: 'device_all_accounts',
+      ledgerPersistent: true,
       updatedAt: new Date(nowMs).toISOString(),
       todayDate: todayKey,
       conversationCount,
@@ -287,6 +376,7 @@ module.exports = {
   TokenUsage,
   defaultBrainDir,
   formatModelLabel,
+  parseModelAndEffort,
   localDateKey,
   parseTranscriptBuckets
 };

@@ -88,15 +88,22 @@
       </div>
     </section>
 
-    <!-- 链路与界面：压缩成一列系统开关 -->
-    <section class="panel system-panel">
-      <div class="panel-head">
+    <!-- 链路与界面：默认收起，点开配置代理与界面增强开关 -->
+    <section class="panel system-panel is-collapsed" id="systemCard">
+      <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="system">
         <div class="panel-head-main">
           <span class="panel-kicker">链路与界面</span>
+          <span class="panel-title system-summary-title" id="systemSummaryText">读取中…</span>
         </div>
-        <span class="panel-state" id="systemState">本机</span>
+        <div class="panel-head-side">
+          <span class="panel-state" id="systemState">本机</span>
+          <button type="button" class="collapse-btn" id="systemCollapseBtn" data-action="toggle-collapse" data-collapse-target="system" aria-expanded="false" title="展开或收起链路与界面设置">
+            <span class="collapse-label">展开</span><span class="collapse-chevron">▾</span>
+          </button>
+        </div>
       </div>
-      <div class="system-list">
+      <div class="panel-collapsible-body system-body" id="systemBody">
+        <div class="system-list">
         <div class="system-row">
           <div class="system-label">
             <span class="system-name">免 TUN 进程代理</span>
@@ -152,15 +159,16 @@
             </label>
           </div>
         </div>
-        <div class="system-row">
-          <div class="system-label">
-            <span class="system-name">AG 日志自动清理</span>
-            <span class="system-note">未运行时清理 &gt;64MB 的 .log</span>
+          <div class="system-row">
+            <div class="system-label">
+              <span class="system-name">AG 日志自动清理</span>
+              <span class="system-note">未运行时清理 &gt;64MB 的 .log</span>
+            </div>
+            <label class="switch" title="仅在 Antigravity 未运行时删除 logs 目录下超过 64MB 的 .log 文件">
+              <input type="checkbox" id="logCleanupToggle" aria-label="AG 日志自动清理" checked>
+              <span class="slider"></span>
+            </label>
           </div>
-          <label class="switch" title="仅在 Antigravity 未运行时删除 logs 目录下超过 64MB 的 .log 文件">
-            <input type="checkbox" id="logCleanupToggle" aria-label="AG 日志自动清理" checked>
-            <span class="slider"></span>
-          </label>
         </div>
       </div>
     </section>
@@ -207,8 +215,8 @@
       <div class="token-breakdown-grid">
         <div class="token-section">
           <div class="token-section-head">
-            <span class="token-section-title">按模型占比</span>
-            <span class="token-section-meta" id="tokenModelCountMeta">0 个模型</span>
+            <span class="token-section-title">按模型区分</span>
+            <span class="token-section-meta" id="tokenModelCountMeta">点模型展开思考强度</span>
           </div>
           <div class="token-model-list" id="tokenModelList"></div>
         </div>
@@ -220,12 +228,12 @@
           <div class="token-daily-list" id="tokenDailyList"></div>
         </div>
       </div>
-      <div class="token-foot-note">口径说明：Antigravity 本地轨迹按设备统一存储，不含账号邮箱标识，以上为本机所有账号的合计用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
+      <div class="token-foot-note">口径说明：采用本地持久化累加账本，日后清理或删除 brain 目录不影响已入账的历史统计；按设备汇总所有登录账号用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
     </div>
   </section>
 
-  <!-- 运行日志：支持收起/展开 -->
-  <section class="advanced console-panel" id="advancedPanel">
+  <!-- 运行日志：默认收起，支持一键展开 -->
+  <section class="advanced console-panel is-collapsed" id="advancedPanel">
     <div class="advanced-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="logs">
       <div class="console-title">
         <span class="panel-kicker">运行日志</span>
@@ -235,8 +243,8 @@
       <div class="console-actions">
         <button type="button" class="clean-btn" data-action="copy-logs">复制</button>
         <button type="button" class="clean-btn" data-action="clear-logs">清空</button>
-        <button type="button" class="collapse-btn" id="logsCollapseBtn" data-action="toggle-collapse" data-collapse-target="logs" aria-expanded="true" title="收起或展开运行日志">
-          <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+        <button type="button" class="collapse-btn" id="logsCollapseBtn" data-action="toggle-collapse" data-collapse-target="logs" aria-expanded="false" title="展开或收起运行日志">
+          <span class="collapse-label">展开</span><span class="collapse-chevron">▾</span>
         </button>
       </div>
     </div>

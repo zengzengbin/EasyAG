@@ -23,15 +23,24 @@ const predictiveState = {
   keyMasked: ''
 };
 const logKeys = new Set();
-const COLLAPSE_STORAGE_KEY = 'easyag-collapsed-panels';
 const COLLAPSE_PANELS = {
   accounts: { cardId: 'accountsCard', btnId: 'accountsCollapseBtn' },
+  system: { cardId: 'systemCard', btnId: 'systemCollapseBtn' },
   tokens: { cardId: 'tokenUsageCard', btnId: 'tokensCollapseBtn' },
   logs: { cardId: 'advancedPanel', btnId: 'logsCollapseBtn' }
 };
-const collapsedState = { accounts: false, tokens: true, logs: false };
+// 每次打开均回到清爽默认态：仅账号矩阵展开，链路与界面 / Token 统计 / 运行日志默认收起。
+const collapsedState = { accounts: false, system: true, tokens: true, logs: true };
+const expandedModelFamilies = new Set();
 let tokenUsageBusy = false;
 let lastTokenUsageAt = 0;
+
+function syncDashboardGridMode() {
+  const dashboard = document.querySelector('.dashboard');
+  if (dashboard) {
+    dashboard.classList.toggle('dual-open', !collapsedState.accounts && !collapsedState.system);
+  }
+}
 
 function applyCollapseState(key) {
   const cfg = COLLAPSE_PANELS[key];
@@ -47,17 +56,11 @@ function applyCollapseState(key) {
     if (label) label.textContent = isCollapsed ? '展开' : '收起';
     if (chevron) chevron.textContent = isCollapsed ? '▾' : '▴';
   }
+  syncDashboardGridMode();
 }
 
-function loadCollapsedState() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) || '{}');
-    if (saved && typeof saved === 'object') {
-      for (const key of Object.keys(COLLAPSE_PANELS)) {
-        if (typeof saved[key] === 'boolean') collapsedState[key] = saved[key];
-      }
-    }
-  } catch {}
+function initCollapsedState() {
+  try { localStorage.removeItem('easyag-collapsed-panels'); } catch {}
   for (const key of Object.keys(COLLAPSE_PANELS)) applyCollapseState(key);
 }
 
@@ -65,7 +68,6 @@ function toggleCollapse(control) {
   const key = control?.dataset?.collapseTarget;
   if (!key || !(key in COLLAPSE_PANELS)) return;
   collapsedState[key] = !collapsedState[key];
-  try { localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(collapsedState)); } catch {}
   applyCollapseState(key);
   if (key === 'tokens' && !collapsedState.tokens && Date.now() - lastTokenUsageAt > 15000) {
     void loadTokenUsage();
@@ -73,6 +75,33 @@ function toggleCollapse(control) {
   if (key === 'logs' && !collapsedState.logs && consoleBox) {
     consoleBox.scrollTop = consoleBox.scrollHeight;
   }
+}
+
+function toggleModelEfforts(control) {
+  const modelKey = control?.dataset?.modelKey;
+  if (!modelKey) return;
+  const group = control.closest('.token-model-group');
+  if (!group) return;
+  if (expandedModelFamilies.has(modelKey)) expandedModelFamilies.delete(modelKey);
+  else expandedModelFamilies.add(modelKey);
+  const expanded = expandedModelFamilies.has(modelKey);
+  group.classList.toggle('is-collapsed', !expanded);
+  control.setAttribute('aria-expanded', String(expanded));
+  const chevron = control.querySelector('.token-model-chevron');
+  if (chevron) chevron.textContent = expanded ? '▾' : '▸';
+}
+
+function updateSystemSummaryUi() {
+  const summaryEl = element('systemSummaryText');
+  if (!summaryEl) return;
+  const proxyOn = element('proxyToggle') ? element('proxyToggle').checked : true;
+  const portVal = element('proxyPortInput')?.value || '7890';
+  const tags = [proxyOn ? `代理 :${portVal}` : '直连模式'];
+  if (element('i18nToggle')?.checked) tags.push('汉化');
+  if (element('contextMonitorToggle')?.checked) tags.push('圆环');
+  if (element('predictiveInputToggle')?.checked) tags.push('预测');
+  if (element('logCleanupToggle')?.checked) tags.push('清日志');
+  summaryEl.textContent = tags.join(' · ');
 }
 
 // Suppress the embedded browser's default menu in the launcher.
@@ -114,6 +143,7 @@ function updateProxyUi(enabled) {
     badge.textContent = enabled ? '· 本地代理就绪' : '· 直连模式（不挂代理）';
     badge.style.color = enabled ? 'var(--green)' : 'var(--text-dark)';
   }
+  updateSystemSummaryUi();
 }
 
 function renderPhase(next, targetName = activeTargetName) {
@@ -293,10 +323,12 @@ function loadSettings(status) {
   if (element('predictiveInputToggle')) element('predictiveInputToggle').checked = Boolean(status.enablePredictiveInput);
   if (element('logCleanupToggle')) element('logCleanupToggle').checked = status.enableLogCleanup !== false;
   updateProxyUi(status.enableProxy !== false);
+  updateSystemSummaryUi();
   renderStatus(status);
 }
 
 function persistSettings() {
+  updateSystemSummaryUi();
   const payload = {
     port: Number(element('proxyPortInput').value),
     enableProxy: element('proxyToggle') ? element('proxyToggle').checked : true,
@@ -1024,7 +1056,9 @@ function renderTokenUsage(data = {}) {
     element('tokenKpiSplitSub').textContent = `入 ${formatCompactTokens(s.inputTokens)} · 出 ${formatCompactTokens(s.outputTokens)}`;
   }
 
-  if (element('tokenModelCountMeta')) element('tokenModelCountMeta').textContent = `${models.length} 个模型`;
+  if (element('tokenModelCountMeta')) {
+    element('tokenModelCountMeta').textContent = models.length ? `${models.length} 个模型 · 点行展开强度` : '0 个模型';
+  }
   const modelList = element('tokenModelList');
   if (modelList) {
     modelList.replaceChildren();
@@ -1035,15 +1069,41 @@ function renderTokenUsage(data = {}) {
       modelList.appendChild(empty);
     } else {
       for (const item of models) {
-        const row = document.createElement('div');
-        row.className = 'token-model-row';
-        row.title = tokenBreakdownTitle(item);
+        const modelKey = String(item.model || 'unknown');
+        const mLower = modelKey.toLowerCase();
+        const barTone = mLower.includes('claude') ? ' bar-claude' : mLower === 'unknown' ? ' bar-muted' : '';
+        const efforts = Array.isArray(item.efforts) ? item.efforts : [];
+        const isExpanded = expandedModelFamilies.has(modelKey);
+
+        const group = document.createElement('div');
+        group.className = 'token-model-group' + (isExpanded ? '' : ' is-collapsed');
+
+        const trigger = document.createElement('div');
+        trigger.className = 'token-model-trigger';
+        trigger.dataset.action = 'toggle-model-efforts';
+        trigger.dataset.modelKey = modelKey;
+        trigger.setAttribute('role', 'button');
+        trigger.setAttribute('aria-expanded', String(isExpanded));
+        trigger.title = `${tokenBreakdownTitle(item)}\n（点击展开或收起各思考强度分布）`;
 
         const top = document.createElement('div');
         top.className = 'token-row-top';
+        const headLeft = document.createElement('span');
+        headLeft.className = 'token-model-head-left';
+        const chevron = document.createElement('span');
+        chevron.className = 'token-model-chevron';
+        chevron.textContent = isExpanded ? '▾' : '▸';
         const name = document.createElement('span');
         name.className = 'token-row-name';
         name.textContent = item.label || item.model || '未知模型';
+        headLeft.append(chevron, name);
+        if (efforts.length > 0) {
+          const countBadge = document.createElement('span');
+          countBadge.className = 'token-effort-count';
+          countBadge.textContent = `${efforts.length} 挡`;
+          headLeft.appendChild(countBadge);
+        }
+
         const metrics = document.createElement('span');
         metrics.className = 'token-row-metrics';
         const total = document.createElement('span');
@@ -1053,13 +1113,12 @@ function renderTokenUsage(data = {}) {
         share.className = 'token-row-share';
         share.textContent = formatPercent(item.share);
         metrics.append(total, share);
-        top.append(name, metrics);
+        top.append(headLeft, metrics);
 
         const track = document.createElement('div');
         track.className = 'token-bar-track';
         const fill = document.createElement('div');
-        const mKey = String(item.model || '').toLowerCase();
-        fill.className = 'token-bar-fill' + (mKey.includes('claude') ? ' bar-claude' : mKey === 'unknown' ? ' bar-muted' : '');
+        fill.className = 'token-bar-fill' + barTone;
         fill.style.width = `${Math.max(item.totalTokens > 0 ? 1.5 : 0, (Number(item.share) || 0) * 100).toFixed(1)}%`;
         track.appendChild(fill);
 
@@ -1071,8 +1130,49 @@ function renderTokenUsage(data = {}) {
         calls.textContent = `${item.calls || 0} 次`;
         sub.append(split, calls);
 
-        row.append(top, track, sub);
-        modelList.appendChild(row);
+        trigger.append(top, track, sub);
+        group.appendChild(trigger);
+
+        const effortList = document.createElement('div');
+        effortList.className = 'token-effort-list';
+        for (const ef of efforts) {
+          const efRow = document.createElement('div');
+          efRow.className = 'token-effort-row';
+          efRow.title = `${item.label || modelKey} · ${ef.label}\n${tokenBreakdownTitle(ef)}\n模型内占比: ${formatPercent(ef.shareOfModel)} · 全局占比: ${formatPercent(ef.shareOfTotal)}`;
+
+          const efTop = document.createElement('div');
+          efTop.className = 'token-effort-top';
+          const efName = document.createElement('span');
+          efName.className = 'token-effort-name';
+          efName.textContent = ef.label || ef.effort || '默认挡位';
+          const efCalls = document.createElement('span');
+          efCalls.className = 'token-effort-calls';
+          efCalls.textContent = `${ef.calls || 0} 次`;
+          efName.appendChild(efCalls);
+
+          const efMetrics = document.createElement('span');
+          efMetrics.className = 'token-effort-metrics';
+          const efTotal = document.createElement('span');
+          efTotal.className = 'token-effort-total';
+          efTotal.textContent = formatCompactTokens(ef.totalTokens);
+          const efShare = document.createElement('span');
+          efShare.className = 'token-effort-share';
+          efShare.textContent = formatPercent(ef.shareOfModel);
+          efMetrics.append(efTotal, efShare);
+          efTop.append(efName, efMetrics);
+
+          const efTrack = document.createElement('div');
+          efTrack.className = 'token-effort-track';
+          const efFill = document.createElement('div');
+          efFill.className = 'token-bar-fill' + barTone;
+          efFill.style.width = `${Math.max(ef.totalTokens > 0 ? 1.5 : 0, (Number(ef.shareOfModel) || 0) * 100).toFixed(1)}%`;
+          efTrack.appendChild(efFill);
+
+          efRow.append(efTop, efTrack);
+          effortList.appendChild(efRow);
+        }
+        group.appendChild(effortList);
+        modelList.appendChild(group);
       }
     }
   }
@@ -1175,6 +1275,7 @@ const actions = {
   hide: () => api.hide(),
   'toggle-theme': toggleTheme,
   'toggle-collapse': toggleCollapse,
+  'toggle-model-efforts': toggleModelEfforts,
   'copy-logs': copyLogs,
   'clear-logs': () => {
     consoleBox.replaceChildren();
@@ -1272,7 +1373,7 @@ for (const id of ['proxyPortInput', 'proxyToggle', 'i18nToggle', 'contextMonitor
 
 async function init() {
   applyTheme(currentTheme());
-  loadCollapsedState();
+  initCollapsedState();
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', e => {
     try {
       if (!localStorage.getItem('easyag-theme')) applyTheme(e.matches ? 'dark' : 'light');
