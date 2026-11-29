@@ -27,6 +27,9 @@ test('normalizeEndpointUrl and sanitizeSuggestion clean model outputs and valida
   assert.equal(sanitizeSuggestion('<think>推理过程</think>\n"运行测试并同步到交付目录"'), '运行测试并同步到交付目录');
   assert.equal(sanitizeSuggestion('用户：「好，按方案 A 继续」\n第二行解释'), '好，按方案 A 继续');
   assert.equal(sanitizeSuggestion('`npm test`'), 'npm test');
+  assert.equal(sanitizeSuggestion('NONE'), '');
+  assert.equal(sanitizeSuggestion('<think>子 Agent 仍在运行，无需用户输入</think>\nNONE'), '');
+  assert.equal(sanitizeSuggestion('"[NONE]"'), '');
   assert.equal(sanitizeSuggestion('a'), '');
   assert.equal(maskApiKey('sk-1234567890abcdef'), 'sk-123••••cdef');
 });
@@ -117,6 +120,18 @@ test('LanguageService.recentTurn incrementally pages trailing steps and rejects 
   assert.equal(done.turnKey, '6:msg-2');
   assert.equal(done.lastUserText, '同步吧');
   assert.equal(done.previousUserText, '帮我写好日志清理');
+
+  // Non-IDLE cascade status must not seed stepWindow into falsely reporting idle=true on the next poll.
+  const busyWin = {};
+  state.status = 'CASCADE_RUN_STATUS_BUSY';
+  const busyFirst = await ls.recentTurn(CID, undefined, busyWin);
+  assert.equal(busyFirst.idle, false);
+  const busySecond = await ls.recentTurn(CID, undefined, busyWin);
+  assert.equal(busySecond.idle, false, 'Repeated poll while BUSY must keep checking status rather than assuming idle');
+  state.status = 'CASCADE_RUN_STATUS_IDLE';
+  const recovered = await ls.recentTurn(CID, undefined, busyWin);
+  assert.equal(recovered.idle, true);
+  assert.equal(recovered.turnKey, '6:msg-2');
 });
 
 test('PredictiveInput stores secret separately, caches per turnKey, and isolates account changes', async t => {
@@ -433,4 +448,67 @@ test('CdpHub releases predictive pending lock with unavailable when onPredict th
 
   assert.equal(received.length, 1);
   assert.match(received[0], /"state":"unavailable"/);
+});
+
+test('PredictiveInput treats NONE sentinel on mid-workflow subagent handoff as empty and predicts once final turn arrives', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-predictive-none-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const settings = createSettings(path.join(tmp, 'settings.json'));
+  settings.update({
+    enablePredictiveInput: true,
+    predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
+    predictiveModel: 'agnes-3.0-flash'
+  });
+  let currentTurn = {
+    idle: true,
+    totalSteps: 8,
+    turnKey: '8:msg-subagent-wait',
+    finishedAtMs: Date.now(),
+    lastUserText: '生成成片并做质量审片',
+    lastAssistantText: '独立审片子 Agent 已启动，正在审查；收到结论后按需修复并完成最终定稿。',
+    previousUserText: '',
+    previousAssistantText: ''
+  };
+  let modelCalls = 0;
+  const pi = new PredictiveInput({
+    dataDir: tmp,
+    settings,
+    languageService: {
+      async call(method) {
+        assert.equal(method, 'GetUserStatus');
+        return { userStatus: { email: 'dev@example.test' } };
+      },
+      async recentTurn() { return currentTurn; }
+    },
+    events: { log() {}, publish() {} },
+    transport: async (_url, body) => {
+      modelCalls++;
+      const isWaitTurn = body.messages[1].content.includes('独立审片子 Agent 已启动');
+      return {
+        status: 200,
+        data: { choices: [{ message: { content: isWaitTurn ? 'NONE' : '导出最终成片并归档' } }] }
+      };
+    }
+  });
+  pi.setApiKey('sk-test-secret-1234567890');
+
+  const midFirst = await pi.suggest(CID);
+  assert.equal(midFirst.state, 'empty');
+  assert.equal(midFirst.suggestion, '');
+  assert.equal(midFirst.turnKey, '8:msg-subagent-wait');
+  const midCached = await pi.suggest(CID, '8:msg-subagent-wait');
+  assert.equal(midCached.state, 'empty');
+  assert.equal(modelCalls, 1, 'Cached empty NONE turn must not re-call LLM');
+
+  currentTurn = {
+    ...currentTurn,
+    totalSteps: 14,
+    turnKey: '14:msg-final',
+    finishedAtMs: Date.now(),
+    lastAssistantText: '审片问题已全部修复并通过复检，成片已输出到交付目录。'
+  };
+  const finalRes = await pi.suggest(CID, '8:msg-subagent-wait');
+  assert.equal(finalRes.state, 'ready');
+  assert.equal(finalRes.suggestion, '导出最终成片并归档');
+  assert.equal(modelCalls, 2);
 });

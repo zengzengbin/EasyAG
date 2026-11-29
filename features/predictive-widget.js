@@ -57,6 +57,26 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     return raw.length === 0;
   }
 
+  function panelScope(found) {
+    let scope = found?.row?.parentElement;
+    if (!scope) return null;
+    while (scope.parentElement && scope.parentElement !== doc.body && scope.parentElement !== doc.documentElement) {
+      const triggers = [...scope.parentElement.querySelectorAll('[data-testid="model-selector-trigger"]')].filter(visible);
+      if (triggers.length > 1) break;
+      scope = scope.parentElement;
+    }
+    return scope;
+  }
+
+  function isAsyncWaitStatus(el) {
+    if (!visible(el)) return false;
+    if (el.hasAttribute('data-cascade-id') || el.querySelector?.('[data-testid^="idle-status-browser"]')) return true;
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!text) return false;
+    if (/^(?:waiting\s+for\s+(?:user|your)\s+(?:input|answer)|等待(?:用户|你的)(?:输入|回答))[.。!！]*$/i.test(text)) return false;
+    return /\b(?:waiting\s+for\b|(?:\d+\s+)?(?:subagents?|tasks?|subagents\/tasks)\s+(?:running|blocked)\b|using\s+browser\b|working\b)|^(?:运行中|工作中)$|等待(?:子智能体|子代理|定时器|计时器|后台任务|批准|审批|你的批准)|(?:子智能体|子代理|任务|后台任务).*(?:运行中|正在运行|阻塞|受阻)|正在使用浏览器/i.test(text);
+  }
+
   function isGeneratingDom(found) {
     const box = found?.row?.parentElement;
     if (!box) return false;
@@ -64,6 +84,14 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
       if (!visible(btn) || btn.disabled) continue;
       const label = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.getAttribute('data-testid') || ''}`;
       if (/\b(?:stop|cancel)\b|停止|终止|中断|取消(?:生成|执行|任务|并停止|\s*[(（])/i.test(label)) return true;
+    }
+    const scope = panelScope(found);
+    if (!scope) return false;
+    for (const row of scope.querySelectorAll('[data-testid="live-status-row"]')) {
+      if (visible(row)) return true;
+    }
+    for (const status of scope.querySelectorAll('[data-testid="idle-status-text"]')) {
+      if (isAsyncWaitStatus(status)) return true;
     }
     return false;
   }

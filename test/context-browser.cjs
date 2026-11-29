@@ -175,6 +175,25 @@ async function main() {
       await sleep(120);
     }
     assert.equal(await evaluate("document.getElementById('easyag-predictive-input').shadowRoot.getElementById('ghost-text').textContent"), '下一轮全新预测词');
+    // Regression: while AG waits for a subagent or background task (`idle-status-text` / `live-status-row`),
+    // predictive input must immediately hide ghost text and stop polling until the async work finishes.
+    await evaluate("(()=>{const bar=document.createElement('div');bar.id='async-toolbar';bar.setAttribute('data-testid','cascade-system-message-toolbar');const btn=document.createElement('button');btn.id='subagent-wait';btn.type='button';btn.setAttribute('data-testid','idle-status-text');btn.setAttribute('data-cascade-id','33333333-3333-3333-3333-333333333333');btn.textContent='Waiting for subagent';bar.appendChild(btn);const panel=document.querySelector('.antigravity-agent-side-panel');panel.insertBefore(bar,panel.firstChild);window.predTurn='5:m5-mid';window.predText='审查完直接修复定稿';})()");
+    await sleep(150);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Subagent wait state hides ghost text');
+    assert.equal(await evaluate("document.getElementById('native-placeholder').style.visibility"), '', 'Subagent wait state restores native placeholder');
+    const suggestCallsBeforeWait = await evaluate("calls.filter(c => c.type === 'predictive-suggest').length");
+    await sleep(1500);
+    assert.equal(await evaluate("calls.filter(c => c.type === 'predictive-suggest').length"), suggestCallsBeforeWait, 'No predictive-suggest poll while waiting for subagent');
+    await evaluate("(()=>{const s=document.getElementById('subagent-wait');s.removeAttribute('data-cascade-id');s.textContent='2 tasks running';})()");
+    await sleep(400);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Background task running state keeps ghost text hidden');
+    await evaluate("(()=>{document.getElementById('async-toolbar').remove();window.predTurn='6:m6-final';window.predText='导出最终成片并归档';})()");
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.shadowRoot?.getElementById('ghost-text')?.textContent === '导出最终成片并归档' && !document.getElementById('easyag-predictive-input').hidden")) break;
+      await sleep(120);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false, 'Prediction resumes once subagent finishes');
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').shadowRoot.getElementById('ghost-text').textContent"), '导出最终成片并归档');
     await evaluate(`(${installPredictiveWidget.toString()})(window,document,false,()=>{})`);
     assert.equal(await evaluate("Boolean(document.getElementById('easyag-predictive-input'))"), false);
     console.log(`PASS: ${ide ? 'IDE Trusted Types and same-URL switching' : 'desktop routing'}, context ring, details, close/reopen, Escape/outside click, narrow recovery, native hit targets, predictive ghost text + Tab/Escape and cleanup`);

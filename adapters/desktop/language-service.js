@@ -473,8 +473,12 @@ class LanguageService {
       tail = initialSteps.slice(tailOffset);
     }
     const actualTotal = Math.max(total, tailOffset + tail.length);
-    if (stepWindow && typeof stepWindow === 'object' && tail.length) {
+    if (cascadeIdle && stepWindow && typeof stepWindow === 'object' && tail.length) {
       updateStepWindow(stepWindow, tail, tailOffset, actualTotal);
+    } else if (!cascadeIdle && stepWindow && typeof stepWindow === 'object') {
+      delete stepWindow.total;
+      delete stepWindow.tailIds;
+      delete stepWindow.tailStart;
     }
     return summarizeRecentSteps(tail, actualTotal, cascadeIdle);
   }
