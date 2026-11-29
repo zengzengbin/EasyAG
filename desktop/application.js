@@ -17,6 +17,7 @@ const { ContextMonitor } = require('../features/context-monitor');
 const { PredictiveInput } = require('../features/predictive-input');
 const { QuotaRemote } = require('../features/quota-remote');
 const { LogCleanup } = require('../features/log-cleanup');
+const { TokenUsage } = require('../features/token-usage');
 
 function createApplication({ rootDir, dataDir, native = false, testMode = false, fetchBytes, onClose = () => {} }) {
   fs.mkdirSync(dataDir, { recursive: true });
@@ -41,6 +42,10 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   const quotaRemote = new QuotaRemote({
     accounts, dataDir, events,
     proxyPort: () => settings.get().enableProxy ? settings.get().port : null
+  });
+  const tokenUsage = new TokenUsage({
+    dataDir,
+    ...(testMode ? { brainDir: path.join(dataDir, 'mock-brain') } : {})
   });
   const logCleanup = new LogCleanup({
     events,
@@ -88,7 +93,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, updater, accounts, quotaRemote,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, updater, accounts, quotaRemote, tokenUsage,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};

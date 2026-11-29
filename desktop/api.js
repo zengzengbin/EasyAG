@@ -119,6 +119,13 @@ function createApi(app) {
       if (method === 'POST' && route === '/api/quota/refresh') {
         return json(response, await app.quotaRemote.refresh());
       }
+      if (method === 'GET' && route === '/api/token-usage') {
+        return json(response, app.tokenUsage.collect());
+      }
+      if (method === 'POST' && route === '/api/token-usage/refresh') {
+        const data = await readBody(request);
+        return json(response, app.tokenUsage.collect({ forceRebuild: Boolean(data.force) }));
+      }
       if (method === 'POST' && route === '/api/accounts/capture') {
         const data = await readBody(request);
         return json(response, await app.accounts.capture(data.email));

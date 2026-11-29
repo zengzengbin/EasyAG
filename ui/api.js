@@ -35,5 +35,7 @@ export const api = {
   exportAccount: (id, path) => request('/api/accounts/export', { body: { id, path }, method: 'POST', timeoutMs: 60000 }),
   refreshQuota: () => request('/api/quota/refresh', { method: 'POST', timeoutMs: 120000 }),
   configurePredictive: body => request('/api/predictive/config', { body, method: 'POST', timeoutMs: 20000 }),
-  testPredictive: body => request('/api/predictive/test', { body, method: 'POST', timeoutMs: 20000 })
+  testPredictive: body => request('/api/predictive/test', { body, method: 'POST', timeoutMs: 20000 }),
+  tokenUsage: () => request('/api/token-usage', { timeoutMs: 20000 }),
+  refreshTokenUsage: (force = false) => request('/api/token-usage/refresh', { body: { force }, method: 'POST', timeoutMs: 30000 })
 };

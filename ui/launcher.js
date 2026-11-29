@@ -23,6 +23,57 @@ const predictiveState = {
   keyMasked: ''
 };
 const logKeys = new Set();
+const COLLAPSE_STORAGE_KEY = 'easyag-collapsed-panels';
+const COLLAPSE_PANELS = {
+  accounts: { cardId: 'accountsCard', btnId: 'accountsCollapseBtn' },
+  tokens: { cardId: 'tokenUsageCard', btnId: 'tokensCollapseBtn' },
+  logs: { cardId: 'advancedPanel', btnId: 'logsCollapseBtn' }
+};
+const collapsedState = { accounts: false, tokens: true, logs: false };
+let tokenUsageBusy = false;
+let lastTokenUsageAt = 0;
+
+function applyCollapseState(key) {
+  const cfg = COLLAPSE_PANELS[key];
+  if (!cfg) return;
+  const card = element(cfg.cardId);
+  const btn = element(cfg.btnId);
+  const isCollapsed = Boolean(collapsedState[key]);
+  card?.classList.toggle('is-collapsed', isCollapsed);
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(!isCollapsed));
+    const label = btn.querySelector('.collapse-label');
+    const chevron = btn.querySelector('.collapse-chevron');
+    if (label) label.textContent = isCollapsed ? '展开' : '收起';
+    if (chevron) chevron.textContent = isCollapsed ? '▾' : '▴';
+  }
+}
+
+function loadCollapsedState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) || '{}');
+    if (saved && typeof saved === 'object') {
+      for (const key of Object.keys(COLLAPSE_PANELS)) {
+        if (typeof saved[key] === 'boolean') collapsedState[key] = saved[key];
+      }
+    }
+  } catch {}
+  for (const key of Object.keys(COLLAPSE_PANELS)) applyCollapseState(key);
+}
+
+function toggleCollapse(control) {
+  const key = control?.dataset?.collapseTarget;
+  if (!key || !(key in COLLAPSE_PANELS)) return;
+  collapsedState[key] = !collapsedState[key];
+  try { localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(collapsedState)); } catch {}
+  applyCollapseState(key);
+  if (key === 'tokens' && !collapsedState.tokens && Date.now() - lastTokenUsageAt > 15000) {
+    void loadTokenUsage();
+  }
+  if (key === 'logs' && !collapsedState.logs && consoleBox) {
+    consoleBox.scrollTop = consoleBox.scrollHeight;
+  }
+}
 
 // Suppress the embedded browser's default menu in the launcher.
 document.addEventListener('contextmenu', event => event.preventDefault());
@@ -42,6 +93,8 @@ function appendLog(category, message, cls = '', at) {
   consoleBox.appendChild(line);
   while (consoleBox.children.length > 300) consoleBox.firstElementChild.remove();
   consoleBox.scrollTop = consoleBox.scrollHeight;
+  const summaryEl = element('consoleLatestSummary');
+  if (summaryEl && message) summaryEl.textContent = `· ${message}`;
 }
 
 function report(error) { appendLog('SYSTEM', error.message || String(error), 'tag-alert'); }
@@ -463,7 +516,7 @@ function renderAccounts(state) {
     emailEl.textContent = active ? accountLabel(active) : (state.current.email || '未知账号');
     emailEl.title = state.current.email || '';
     avatar.textContent = (accountLabel(active) || state.current.email || '?')[0].toUpperCase();
-    badge.textContent = '已登录';
+    badge.textContent = state.accounts.length ? `已登录 · ${state.accounts.length}号` : '已登录';
     badge.style.color = 'var(--green)';
   } else {
     emailEl.textContent = '未检测到登录（请先启动并登录 Antigravity）';
@@ -914,20 +967,227 @@ async function clearPredictiveKey() {
   }
 }
 
+function formatCompactTokens(value) {
+  const n = Number(value) || 0;
+  if (n <= 0) return '0';
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2).replace(/\.?0+$/, '')}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 1 : 2).replace(/\.?0+$/, '')}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.?0+$/, '')}K`;
+  return String(Math.round(n));
+}
+
+function formatExactTokens(value) {
+  return (Number(value) || 0).toLocaleString('en-US');
+}
+
+function formatPercent(ratio) {
+  const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+  return `${(clamped * 100).toFixed(1)}%`;
+}
+
+function tokenBreakdownTitle(item) {
+  return `总计 ${formatExactTokens(item.totalTokens)} Tokens\n新输入: ${formatExactTokens(item.inputTokens)}\n缓存读取: ${formatExactTokens(item.cacheReadTokens)}\n输出: ${formatExactTokens(item.outputTokens)}\n请求次数: ${item.calls || 0} 次`;
+}
+
+function renderTokenUsage(data = {}) {
+  const s = data.summary || {};
+  const daily = Array.isArray(data.daily) ? data.daily : [];
+  const models = Array.isArray(data.models) ? data.models : [];
+
+  const headline = element('tokenUsageHeadline');
+  if (headline) {
+    headline.textContent = `今日 ${formatCompactTokens(s.todayTokens)} · 累计 ${formatCompactTokens(s.totalTokens)}`;
+    headline.title = `本机全账号合计 ${formatExactTokens(s.totalTokens)} Tokens（${data.conversationCount || 0} 个会话，${s.totalCalls || 0} 次请求）`;
+  }
+  const subBadge = element('tokenUsageSubBadge');
+  if (subBadge) {
+    subBadge.textContent = s.totalTokens > 0 ? `近7天 ${formatCompactTokens(s.last7dTokens)}` : '暂无记录';
+  }
+
+  if (element('tokenKpiToday')) element('tokenKpiToday').textContent = formatCompactTokens(s.todayTokens);
+  if (element('tokenKpiTodaySub')) element('tokenKpiTodaySub').textContent = `${s.todayCalls || 0} 次请求 · 出 ${formatCompactTokens(s.todayOutputTokens)}`;
+  if (element('tokenKpi7d')) element('tokenKpi7d').textContent = formatCompactTokens(s.last7dTokens);
+  if (element('tokenKpi7dSub')) element('tokenKpi7dSub').textContent = `${s.last7dCalls || 0} 次 · 30天 ${formatCompactTokens(s.last30dTokens)}`;
+  if (element('tokenKpiTotal')) {
+    element('tokenKpiTotal').textContent = formatCompactTokens(s.totalTokens);
+    element('tokenKpiTotal').title = `${formatExactTokens(s.totalTokens)} Tokens`;
+  }
+  if (element('tokenKpiTotalSub')) element('tokenKpiTotalSub').textContent = `${data.conversationCount || 0} 会话 · ${s.totalCalls || 0} 请求`;
+
+  const promptTotal = (Number(s.inputTokens) || 0) + (Number(s.cacheReadTokens) || 0);
+  const cacheRate = promptTotal > 0 ? (Number(s.cacheReadTokens) || 0) / promptTotal : 0;
+  if (element('tokenKpiCacheRate')) {
+    element('tokenKpiCacheRate').textContent = promptTotal > 0 ? formatPercent(cacheRate) : '—';
+    element('tokenKpiCacheRate').title = `缓存读取 ${formatExactTokens(s.cacheReadTokens)} / 总输入 ${formatExactTokens(promptTotal)}`;
+  }
+  if (element('tokenKpiSplitSub')) {
+    element('tokenKpiSplitSub').textContent = `入 ${formatCompactTokens(s.inputTokens)} · 出 ${formatCompactTokens(s.outputTokens)}`;
+  }
+
+  if (element('tokenModelCountMeta')) element('tokenModelCountMeta').textContent = `${models.length} 个模型`;
+  const modelList = element('tokenModelList');
+  if (modelList) {
+    modelList.replaceChildren();
+    if (!models.length) {
+      const empty = document.createElement('div');
+      empty.className = 'token-empty';
+      empty.textContent = '暂无本机模型调用记录';
+      modelList.appendChild(empty);
+    } else {
+      for (const item of models) {
+        const row = document.createElement('div');
+        row.className = 'token-model-row';
+        row.title = tokenBreakdownTitle(item);
+
+        const top = document.createElement('div');
+        top.className = 'token-row-top';
+        const name = document.createElement('span');
+        name.className = 'token-row-name';
+        name.textContent = item.label || item.model || '未知模型';
+        const metrics = document.createElement('span');
+        metrics.className = 'token-row-metrics';
+        const total = document.createElement('span');
+        total.className = 'token-row-total';
+        total.textContent = formatCompactTokens(item.totalTokens);
+        const share = document.createElement('span');
+        share.className = 'token-row-share';
+        share.textContent = formatPercent(item.share);
+        metrics.append(total, share);
+        top.append(name, metrics);
+
+        const track = document.createElement('div');
+        track.className = 'token-bar-track';
+        const fill = document.createElement('div');
+        const mKey = String(item.model || '').toLowerCase();
+        fill.className = 'token-bar-fill' + (mKey.includes('claude') ? ' bar-claude' : mKey === 'unknown' ? ' bar-muted' : '');
+        fill.style.width = `${Math.max(item.totalTokens > 0 ? 1.5 : 0, (Number(item.share) || 0) * 100).toFixed(1)}%`;
+        track.appendChild(fill);
+
+        const sub = document.createElement('div');
+        sub.className = 'token-row-sub';
+        const split = document.createElement('span');
+        split.textContent = `入 ${formatCompactTokens(item.inputTokens)} · 缓 ${formatCompactTokens(item.cacheReadTokens)} · 出 ${formatCompactTokens(item.outputTokens)}`;
+        const calls = document.createElement('span');
+        calls.textContent = `${item.calls || 0} 次`;
+        sub.append(split, calls);
+
+        row.append(top, track, sub);
+        modelList.appendChild(row);
+      }
+    }
+  }
+
+  if (element('tokenDailyCountMeta')) element('tokenDailyCountMeta').textContent = `共 ${daily.length} 天`;
+  const dailyList = element('tokenDailyList');
+  if (dailyList) {
+    dailyList.replaceChildren();
+    if (!daily.length) {
+      const empty = document.createElement('div');
+      empty.className = 'token-empty';
+      empty.textContent = '暂无按天统计记录';
+      dailyList.appendChild(empty);
+    } else {
+      const maxDay = Math.max(1, ...daily.map(d => Number(d.totalTokens) || 0));
+      for (const item of daily) {
+        const row = document.createElement('div');
+        row.className = 'token-day-row';
+        row.title = `${item.date}\n${tokenBreakdownTitle(item)}`;
+
+        const top = document.createElement('div');
+        top.className = 'token-row-top';
+        const dateWrap = document.createElement('span');
+        dateWrap.className = 'token-day-date';
+        dateWrap.textContent = item.date;
+        if (data.todayDate && item.date === data.todayDate) {
+          const tag = document.createElement('span');
+          tag.className = 'token-today-tag';
+          tag.textContent = '今日';
+          dateWrap.appendChild(tag);
+        }
+        const metrics = document.createElement('span');
+        metrics.className = 'token-row-metrics';
+        const total = document.createElement('span');
+        total.className = 'token-row-total';
+        total.textContent = formatCompactTokens(item.totalTokens);
+        metrics.appendChild(total);
+        top.append(dateWrap, metrics);
+
+        const track = document.createElement('div');
+        track.className = 'token-bar-track';
+        const fill = document.createElement('div');
+        fill.className = 'token-bar-fill bar-day';
+        fill.style.width = `${Math.max(item.totalTokens > 0 ? 1.5 : 0, ((Number(item.totalTokens) || 0) / maxDay) * 100).toFixed(1)}%`;
+        track.appendChild(fill);
+
+        const sub = document.createElement('div');
+        sub.className = 'token-row-sub';
+        const split = document.createElement('span');
+        split.textContent = `入 ${formatCompactTokens(item.inputTokens)} · 缓 ${formatCompactTokens(item.cacheReadTokens)} · 出 ${formatCompactTokens(item.outputTokens)}`;
+        const calls = document.createElement('span');
+        calls.textContent = `${item.calls || 0} 次`;
+        sub.append(split, calls);
+
+        row.append(top, track, sub);
+        dailyList.appendChild(row);
+      }
+    }
+  }
+}
+
+async function loadTokenUsage() {
+  if (tokenUsageBusy) return;
+  tokenUsageBusy = true;
+  try {
+    const data = await api.tokenUsage();
+    lastTokenUsageAt = Date.now();
+    renderTokenUsage(data);
+  } catch (error) {
+    const subBadge = element('tokenUsageSubBadge');
+    if (subBadge) subBadge.textContent = '读取失败';
+    report(error);
+  } finally {
+    tokenUsageBusy = false;
+  }
+}
+
+async function refreshTokenUsage() {
+  if (tokenUsageBusy) return;
+  tokenUsageBusy = true;
+  const btn = element('refreshTokenUsageBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api.refreshTokenUsage(false);
+    lastTokenUsageAt = Date.now();
+    renderTokenUsage(data);
+    appendLog('SYSTEM', `本机 Token 统计已刷新（累计 ${formatCompactTokens(data.summary?.totalTokens)}）`, 'tag-proxy');
+  } catch (error) {
+    report(error);
+  } finally {
+    tokenUsageBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 const actions = {
   'dismiss-process': dismissProcessModal,
   'clean-process': cleanProcesses,
   launch,
   hide: () => api.hide(),
   'toggle-theme': toggleTheme,
+  'toggle-collapse': toggleCollapse,
   'copy-logs': copyLogs,
-  'clear-logs': () => { consoleBox.replaceChildren(); },
+  'clear-logs': () => {
+    consoleBox.replaceChildren();
+    const summaryEl = element('consoleLatestSummary');
+    if (summaryEl) summaryEl.textContent = '';
+  },
   'capture-account': captureAccount,
   'add-account': beginAddAccount,
   'finish-add-account': finishAddAccount,
   'dismiss-account': dismissAccountModal,
   'import-account': importAccount,
   'refresh-quota': refreshQuota,
+  'refresh-token-usage': refreshTokenUsage,
   'open-predictive-modal': openPredictiveModal,
   'dismiss-predictive': dismissPredictiveModal,
   'test-predictive': testPredictiveConnection,
@@ -1012,6 +1272,7 @@ for (const id of ['proxyPortInput', 'proxyToggle', 'i18nToggle', 'contextMonitor
 
 async function init() {
   applyTheme(currentTheme());
+  loadCollapsedState();
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', e => {
     try {
       if (!localStorage.getItem('easyag-theme')) applyTheme(e.matches ? 'dark' : 'light');
@@ -1020,6 +1281,7 @@ async function init() {
   loadSettings(await api.status());
   for (const item of await api.logs()) appendLog(item.category, item.message, item.cls, item.at);
   void loadAccounts();
+  void loadTokenUsage();
   stream = new EventSource('/api/events');
   stream.onmessage = event => {
     try {

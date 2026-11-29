@@ -94,6 +94,27 @@ async function main() {
     }
     if (route === '/api/accounts/capture') result = { ok: true, id: 'second', email: 'second@gmail.com', created: true };
     if (route === '/api/accounts/meta') result = { ok: true, id: input.id, email: 'second@gmail.com', alias: input.alias, note: input.note };
+    if (route === '/api/token-usage' || route === '/api/token-usage/refresh') {
+      result = {
+        ok: true,
+        scope: 'device_all_accounts',
+        todayDate: '2026-11-29',
+        conversationCount: 12,
+        summary: {
+          todayTokens: 1250000, todayInputTokens: 200000, todayCacheReadTokens: 1000000, todayOutputTokens: 50000, todayCalls: 18,
+          last7dTokens: 8400000, last7dCalls: 95, last30dTokens: 10000000, last30dCalls: 120,
+          totalTokens: 10000000, inputTokens: 1500000, cacheReadTokens: 8000000, outputTokens: 500000, totalCalls: 120
+        },
+        daily: [
+          { date: '2026-11-29', totalTokens: 1250000, inputTokens: 200000, cacheReadTokens: 1000000, outputTokens: 50000, calls: 18 },
+          { date: '2026-11-28', totalTokens: 8750000, inputTokens: 1300000, cacheReadTokens: 7000000, outputTokens: 450000, calls: 102 }
+        ],
+        models: [
+          { model: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', totalTokens: 7000000, inputTokens: 1000000, cacheReadTokens: 5700000, outputTokens: 300000, calls: 80, share: 0.7 },
+          { model: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', totalTokens: 3000000, inputTokens: 500000, cacheReadTokens: 2300000, outputTokens: 200000, calls: 40, share: 0.3 }
+        ]
+      };
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify(result));
   });
@@ -237,7 +258,23 @@ async function main() {
     await waitFor("document.getElementById('predictiveModal').style.display === 'none'");
     assert.ok(calls.some(call => call.route === '/api/predictive/config' && call.input.model === 'custom-flash-v2' && call.input.reasoningEffort === 'minimal'));
     assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /custom-flash-v2 · minimal · Tab 采纳/);
-    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings');
+    // Token usage panel (default collapsed) & collapsible accounts/logs panels
+    await waitFor("document.getElementById('tokenUsageHeadline').textContent.includes('今日 1.25M · 累计 10M')");
+    assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), true);
+    await click('tokensCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), false);
+    assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-row').length"), 2);
+    assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-row').textContent"), /Gemini 4 Carbon \(High\).*70\.0%/);
+    assert.equal(await evaluate("document.querySelectorAll('#tokenDailyList .token-day-row').length"), 2);
+    assert.match(await evaluate("document.querySelector('#tokenDailyList .token-day-row').textContent"), /2026-11-29.*今日.*1\.25M/);
+    await click('refreshTokenUsageBtn');
+    await waitFor("document.getElementById('tokenUsageCard').classList.contains('is-collapsed') === false");
+    assert.ok(calls.some(call => call.route === '/api/token-usage/refresh'));
+    await click('accountsCollapseBtn');
+    await click('logsCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('accountsCard').classList.contains('is-collapsed')"), true);
+    assert.equal(await evaluate("document.getElementById('advancedPanel').classList.contains('is-collapsed')"), true);
+    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings, collapsible panels & token usage');
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch {} socket.close(); }
     if (browser.exitCode === null) browser.kill();

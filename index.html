@@ -62,9 +62,9 @@
   </section>
 
   <main class="dashboard">
-    <!-- 账号矩阵：面板主角 -->
+    <!-- 账号矩阵：面板主角（支持收起/展开） -->
     <section class="panel accounts-panel" id="accountsCard" style="display: none;">
-      <div class="panel-head">
+      <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="accounts">
         <div class="panel-head-main">
           <span class="panel-kicker">账号矩阵</span>
           <span class="panel-title" id="currentAccountEmail">未检测到登录</span>
@@ -72,14 +72,19 @@
         <div class="panel-head-side">
           <span class="account-avatar" id="currentAccountAvatar">👤</span>
           <span class="panel-state" id="accountsStateBadge">读取中</span>
+          <button type="button" class="collapse-btn" id="accountsCollapseBtn" data-action="toggle-collapse" data-collapse-target="accounts" aria-expanded="true" title="收起或展开账号矩阵">
+            <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+          </button>
         </div>
       </div>
-      <div class="account-list" id="accountList"></div>
-      <div class="panel-actions account-actions">
-        <button type="button" class="account-btn" data-action="capture-account" title="把当前登录的账号凭证保存为档案（DPAPI 加密存储），用于之后一键切换">保存当前</button>
-        <button type="button" class="account-btn" data-action="add-account" title="引导你在 Antigravity 中登录另一个账号，并把两个账号都保存下来">添加账号</button>
-        <button type="button" class="account-btn" data-action="import-account" title="从导出的 JSON 文件导入账号档案">导入</button>
-        <button type="button" class="account-btn" data-action="refresh-quota" id="refreshQuotaBtn" title="用各账号登录凭证直连 Google 查询实时额度（会短暂使用 refresh_token 换访问令牌）；为避免异常请求频率，两次刷新至少间隔 60 秒">刷新额度</button>
+      <div class="panel-collapsible-body" id="accountsBody">
+        <div class="account-list" id="accountList"></div>
+        <div class="panel-actions account-actions">
+          <button type="button" class="account-btn" data-action="capture-account" title="把当前登录的账号凭证保存为档案（DPAPI 加密存储），用于之后一键切换">保存当前</button>
+          <button type="button" class="account-btn" data-action="add-account" title="引导你在 Antigravity 中登录另一个账号，并把两个账号都保存下来">添加账号</button>
+          <button type="button" class="account-btn" data-action="import-account" title="从导出的 JSON 文件导入账号档案">导入</button>
+          <button type="button" class="account-btn" data-action="refresh-quota" id="refreshQuotaBtn" title="用各账号登录凭证直连 Google 查询实时额度（会短暂使用 refresh_token 换访问令牌）；为避免异常请求频率，两次刷新至少间隔 60 秒">刷新额度</button>
+        </div>
       </div>
     </section>
 
@@ -161,19 +166,81 @@
     </section>
   </main>
 
-  <!-- 运行日志：常显，自动撑满剩余高度 -->
+  <!-- 本机 Token 用量统计：默认收起，点开查看按天汇总与模型占比 -->
+  <section class="panel tokens-panel is-collapsed" id="tokenUsageCard" aria-label="本机 Token 统计">
+    <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokens">
+      <div class="panel-head-main">
+        <span class="panel-kicker">TOKEN 统计 · 本机全账号汇总</span>
+        <span class="panel-title" id="tokenUsageHeadline">今日 — · 累计 —</span>
+      </div>
+      <div class="panel-head-side">
+        <span class="panel-state" id="tokenUsageSubBadge">读取中</span>
+        <button type="button" class="clean-btn token-refresh-btn" id="refreshTokenUsageBtn" data-action="refresh-token-usage" title="重新扫描本机 Antigravity 会话轨迹日志刷新 Token 统计">刷新</button>
+        <button type="button" class="collapse-btn" id="tokensCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokens" aria-expanded="false" title="展开或收起本机 Token 统计详情">
+          <span class="collapse-label">展开</span><span class="collapse-chevron">▾</span>
+        </button>
+      </div>
+    </div>
+    <div class="panel-collapsible-body token-usage-body" id="tokensBody">
+      <div class="token-kpi-grid" id="tokenKpiGrid">
+        <div class="token-kpi-cell">
+          <span class="token-kpi-label">今日消耗</span>
+          <span class="token-kpi-value" id="tokenKpiToday">—</span>
+          <span class="token-kpi-sub" id="tokenKpiTodaySub">0 次请求</span>
+        </div>
+        <div class="token-kpi-cell">
+          <span class="token-kpi-label">近 7 天</span>
+          <span class="token-kpi-value" id="tokenKpi7d">—</span>
+          <span class="token-kpi-sub" id="tokenKpi7dSub">0 次请求</span>
+        </div>
+        <div class="token-kpi-cell">
+          <span class="token-kpi-label">本机累计总计</span>
+          <span class="token-kpi-value" id="tokenKpiTotal">—</span>
+          <span class="token-kpi-sub" id="tokenKpiTotalSub">0 会话 · 0 请求</span>
+        </div>
+        <div class="token-kpi-cell">
+          <span class="token-kpi-label">缓存复用占比</span>
+          <span class="token-kpi-value" id="tokenKpiCacheRate">—</span>
+          <span class="token-kpi-sub" id="tokenKpiSplitSub">输入 — · 输出 —</span>
+        </div>
+      </div>
+      <div class="token-breakdown-grid">
+        <div class="token-section">
+          <div class="token-section-head">
+            <span class="token-section-title">按模型占比</span>
+            <span class="token-section-meta" id="tokenModelCountMeta">0 个模型</span>
+          </div>
+          <div class="token-model-list" id="tokenModelList"></div>
+        </div>
+        <div class="token-section">
+          <div class="token-section-head">
+            <span class="token-section-title">按天汇总</span>
+            <span class="token-section-meta" id="tokenDailyCountMeta">0 天记录</span>
+          </div>
+          <div class="token-daily-list" id="tokenDailyList"></div>
+        </div>
+      </div>
+      <div class="token-foot-note">口径说明：Antigravity 本地轨迹按设备统一存储，不含账号邮箱标识，以上为本机所有账号的合计用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
+    </div>
+  </section>
+
+  <!-- 运行日志：支持收起/展开 -->
   <section class="advanced console-panel" id="advancedPanel">
-    <div class="advanced-head">
+    <div class="advanced-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="logs">
       <div class="console-title">
         <span class="panel-kicker">运行日志</span>
         <span class="console-live">LIVE</span>
+        <span class="console-summary" id="consoleLatestSummary"></span>
       </div>
       <div class="console-actions">
         <button type="button" class="clean-btn" data-action="copy-logs">复制</button>
         <button type="button" class="clean-btn" data-action="clear-logs">清空</button>
+        <button type="button" class="collapse-btn" id="logsCollapseBtn" data-action="toggle-collapse" data-collapse-target="logs" aria-expanded="true" title="收起或展开运行日志">
+          <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+        </button>
       </div>
     </div>
-    <div class="advanced-body">
+    <div class="advanced-body" id="logsBody">
       <div class="console-pane">
         <div class="console" id="consoleBox">
           <div class="log-line" style="color: var(--text-dark);">[SYSTEM] EasyAG 已就绪。</div>
