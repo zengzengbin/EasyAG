@@ -13,7 +13,8 @@ const { PREDICTIVE_REASONING_EFFORTS } = require('../core/settings');
 const { GUID } = require('../adapters/desktop/language-service');
 
 const SECRET_FILE = 'predictive-secret.json';
-const REQUEST_TIMEOUT_MS = 12000;
+const REQUEST_TIMEOUT_MS = 13500;
+const CONNECT_TIMEOUT_MS = 3000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const MAX_CACHE_ENTRIES = 64;
 const MAX_SESSION_ENTRIES = 256;
@@ -23,11 +24,11 @@ const SYSTEM_PROMPT = [
   '你是 AI 编程助手输入框的“下一步预测输入”引擎。请站在开发者（用户）第一视角，根据最近对话末尾内容，预测用户接下来最可能发送的一句简短跟进指令。',
   '规则：',
   '1. 若助手末尾提出了确认问题（如是否同步、运行测试、提交代码、选择方案），直接给出最自然、可直接执行的肯定答复（如“好，运行测试并同步到交付目录”）。',
-  '2. 若助手刚完成代码修改、排查或方案说明，预测最合理的下一步动作（如“运行测试验证一下”或“按这个方案开始实现”）。',
-  '3. 若助手末尾明确表示已启动子 Agent / 后台任务 / 定时等待仍在执行中、收到结果后将自动继续处理，且并未向用户提问或请求确认，说明本轮任务尚未真正结束，此时只输出 NONE。',
+  '2. 若助手刚完成代码修改、功能交付、排查或方案说明（包括已验证通过、已提交或待重启生效等收尾汇报），预测最合理的下一步验收或推进动作（如“好，我重启验证一下”“运行测试验证一下”或“按这个方案开始实现”）。',
+  '3. 仅当助手末尾明确声明“已启动子 Agent / 后台任务 / 定时等待仍在执行中，收到结果后将自动继续”且尚未给出最终结论时，才输出 NONE；普通任务完成或收尾汇报严禁输出 NONE。',
   '4. 语言严格跟随用户最近一条消息的语言（中文对话输出中文，英文对话输出英文）。',
   '5. 必须紧扣【最近用户消息】与【最近助手回复末尾】的最新进展给出全新跟进，严禁针对已翻篇的【更早助手回复摘要】重复作答。',
-  '6. 只输出预测的单行纯文本本身（4～26 个字，无需预测时只输出 NONE），严禁换行、引号、书名号、Markdown 标记、前缀（如“用户：”“建议：”）或任何解释。'
+  '6. 只输出预测的单行纯文本本身（4～26 个字；仅限规则 3 的异步等待中间汇报输出 NONE），严禁换行、引号、书名号、Markdown 标记、前缀（如“用户：”“建议：”）或任何解释。'
 ].join('\n');
 
 function maskApiKey(key) {
@@ -97,9 +98,18 @@ function readStreamBounded(stream, maxBytes = MAX_RESPONSE_BYTES) {
   });
 }
 
-function directPostJson(parsed, payload, headers, timeoutMs) {
+function directPostJson(parsed, payload, headers, timeoutMs, connectTimeoutMs = CONNECT_TIMEOUT_MS) {
   const mod = parsed.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      clearTimeout(connectTimer);
+      if (err) reject(err);
+      else resolve(val);
+    };
     const req = mod.request({
       hostname: parsed.hostname,
       port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
@@ -108,36 +118,79 @@ function directPostJson(parsed, payload, headers, timeoutMs) {
       headers,
       timeout: timeoutMs
     }, res => {
+      clearTimeout(connectTimer);
       readStreamBounded(res).then(buf => {
         const text = buf.toString('utf8');
         let data = null;
         try { data = JSON.parse(text); } catch { /* handled by caller */ }
-        resolve({ status: res.statusCode, data, text: text.slice(0, 300) });
-      }, reject);
+        finish(null, { status: res.statusCode, data, text: text.slice(0, 300) });
+      }, err => finish(err));
     });
-    req.on('timeout', () => req.destroy(new Error('预测请求超时')));
-    req.on('error', reject);
+    const hardTimer = setTimeout(() => {
+      req.destroy(new Error('预测直连请求超时'));
+      finish(new Error('预测直连请求超时'));
+    }, Math.max(50, timeoutMs));
+    const connectTimer = setTimeout(() => {
+      req.destroy(new Error('预测直连握手超时'));
+      finish(new Error('预测直连握手超时'));
+    }, Math.max(40, Math.min(connectTimeoutMs, timeoutMs)));
+    req.on('socket', socket => {
+      const event = parsed.protocol === 'https:' ? 'secureConnect' : 'connect';
+      if (parsed.protocol === 'https:' ? socket.authorized !== undefined && !socket.connecting : !socket.connecting) {
+        clearTimeout(connectTimer);
+      } else {
+        socket.once(event, () => clearTimeout(connectTimer));
+      }
+    });
+    req.on('timeout', () => req.destroy(new Error('预测直连请求超时')));
+    req.on('error', err => finish(err));
     req.end(payload);
   });
 }
 
-function proxyTunnelPostJson(parsed, payload, headers, timeoutMs, proxyPort) {
+function proxyTunnelPostJson(parsed, payload, headers, timeoutMs, proxyPort, connectTimeoutMs = CONNECT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let tlsSocket = null;
+    let innerReq = null;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      clearTimeout(connectTimer);
+      if (err) {
+        innerReq?.destroy();
+        tlsSocket?.destroy();
+        connectReq.destroy();
+        reject(err);
+      } else {
+        resolve(val);
+      }
+    };
     const connectReq = http.request({
       hostname: '127.0.0.1',
       port: proxyPort,
       method: 'CONNECT',
       path: `${parsed.hostname}:${parsed.port || 443}`,
-      timeout: Math.min(4000, timeoutMs)
+      timeout: Math.min(connectTimeoutMs, timeoutMs)
     });
+    const hardTimer = setTimeout(() => {
+      finish(new Error('预测代理请求超时'));
+    }, Math.max(50, timeoutMs));
+    const connectTimer = setTimeout(() => {
+      finish(new Error('预测代理握手超时'));
+    }, Math.max(40, Math.min(connectTimeoutMs, timeoutMs)));
     connectReq.on('connect', (res, socket) => {
+      if (settled) { socket.destroy(); return; }
       if (res.statusCode !== 200) {
         socket.destroy();
-        reject(Object.assign(new Error(`代理握手失败 (${res.statusCode})`), { proxyFailed: true }));
+        finish(new Error(`代理握手失败 (${res.statusCode})`));
         return;
       }
-      const tlsSocket = tls.connect({ socket, servername: parsed.hostname });
-      const req = https.request({
+      tlsSocket = tls.connect({ socket, servername: parsed.hostname });
+      tlsSocket.once('secureConnect', () => clearTimeout(connectTimer));
+      tlsSocket.on('error', err => finish(err));
+      innerReq = https.request({
         hostname: parsed.hostname,
         port: parsed.port || 443,
         path: parsed.pathname + parsed.search,
@@ -146,26 +199,49 @@ function proxyTunnelPostJson(parsed, payload, headers, timeoutMs, proxyPort) {
         createConnection: () => tlsSocket,
         timeout: timeoutMs
       }, response => {
+        clearTimeout(connectTimer);
         readStreamBounded(response).then(buf => {
           const text = buf.toString('utf8');
           let data = null;
           try { data = JSON.parse(text); } catch {}
-          resolve({ status: response.statusCode, data, text: text.slice(0, 300) });
-        }, reject);
+          finish(null, { status: response.statusCode, data, text: text.slice(0, 300) });
+        }, err => finish(err));
       });
-      req.on('timeout', () => req.destroy(new Error('预测请求超时')));
-      req.on('error', reject);
-      req.end(payload);
+      innerReq.on('timeout', () => finish(new Error('预测代理请求超时')));
+      innerReq.on('error', err => finish(err));
+      innerReq.end(payload);
     });
-    connectReq.on('timeout', () => connectReq.destroy(Object.assign(new Error('本地代理连接超时'), { proxyFailed: true })));
-    connectReq.on('error', err => { err.proxyFailed = true; reject(err); });
+    connectReq.on('timeout', () => finish(new Error('本地代理连接超时')));
+    connectReq.on('error', err => finish(err));
     connectReq.end();
   });
 }
 
-// Supports both direct HTTP/HTTPS and local HTTP CONNECT proxy with automatic direct fallback
-// (so domestic/relay endpoints work even when the user's proxy client is closed).
-async function postChatCompletion(endpointUrl, body, { apiKey, timeoutMs = REQUEST_TIMEOUT_MS, proxyPort = null } = {}) {
+// Direct-first with sticky route affinity and bidirectional hard-timeout fallback:
+// - Domestic/Cloudflare-accessible endpoints (such as default `apihub.agnes-ai.com`) go straight out
+//   in ~1.2s without detouring through or stalling on the user's proxy tunnel.
+// - Overseas blocked endpoints fail handshake within `connectTimeoutMs` (~3s), automatically fall back
+//   to the local proxy tunnel, and remember `'proxy'` for subsequent calls (and vice-versa if proxy stalls).
+const routePreference = new Map();
+
+function rememberRoute(hostKey, mode) {
+  if (routePreference.has(hostKey)) routePreference.delete(hostKey);
+  routePreference.set(hostKey, mode);
+  while (routePreference.size > 32) routePreference.delete(routePreference.keys().next().value);
+}
+
+function resetRoutePreference() {
+  routePreference.clear();
+}
+
+async function postChatCompletion(endpointUrl, body, {
+  apiKey,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
+  proxyPort = null,
+  directImpl = directPostJson,
+  proxyImpl = proxyTunnelPostJson
+} = {}) {
   const parsed = new URL(endpointUrl);
   const payload = JSON.stringify(body);
   const headers = {
@@ -173,14 +249,31 @@ async function postChatCompletion(endpointUrl, body, { apiKey, timeoutMs = REQUE
     'Content-Length': Buffer.byteLength(payload),
     ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
   };
-  if (parsed.protocol === 'https:' && proxyPort && !isLoopbackHost(parsed.hostname)) {
+  if (parsed.protocol !== 'https:' || !proxyPort || isLoopbackHost(parsed.hostname)) {
+    return directImpl(parsed, payload, headers, timeoutMs, connectTimeoutMs);
+  }
+  const hostKey = `${parsed.hostname.toLowerCase()}:${parsed.port || 443}`;
+  const preferred = routePreference.get(hostKey) || 'direct';
+  if (preferred === 'proxy') {
     try {
-      return await proxyTunnelPostJson(parsed, payload, headers, timeoutMs, proxyPort);
-    } catch (error) {
-      if (!error?.proxyFailed) throw error;
+      const res = await proxyImpl(parsed, payload, headers, timeoutMs, proxyPort, connectTimeoutMs);
+      rememberRoute(hostKey, 'proxy');
+      return res;
+    } catch {
+      const res = await directImpl(parsed, payload, headers, timeoutMs, connectTimeoutMs);
+      rememberRoute(hostKey, 'direct');
+      return res;
     }
   }
-  return directPostJson(parsed, payload, headers, timeoutMs);
+  try {
+    const res = await directImpl(parsed, payload, headers, timeoutMs, connectTimeoutMs);
+    rememberRoute(hostKey, 'direct');
+    return res;
+  } catch {
+    const res = await proxyImpl(parsed, payload, headers, timeoutMs, proxyPort, connectTimeoutMs);
+    rememberRoute(hostKey, 'proxy');
+    return res;
+  }
 }
 
 function accountScope(status) {
@@ -254,6 +347,7 @@ class PredictiveInput {
     this.inflight.clear();
     this.stepWindows.clear();
     this.account = null;
+    resetRoutePreference();
   }
 
   _remember(turnKey, suggestion) {
@@ -364,7 +458,7 @@ class PredictiveInput {
 
     const generation = this.generation;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 14000);
+    const timeout = setTimeout(() => controller.abort(), 20000);
     try {
       const beforeAccount = accountScope(await this.client.call('GetUserStatus', {}, controller.signal));
       if (!beforeAccount) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
@@ -464,5 +558,7 @@ module.exports = {
   maskApiKey,
   normalizeEndpointUrl,
   sanitizeSuggestion,
-  buildUserPrompt
+  buildUserPrompt,
+  postChatCompletion,
+  resetRoutePreference
 };

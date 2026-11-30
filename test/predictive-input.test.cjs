@@ -13,7 +13,9 @@ const {
   PredictiveInput,
   maskApiKey,
   normalizeEndpointUrl,
-  sanitizeSuggestion
+  sanitizeSuggestion,
+  postChatCompletion,
+  resetRoutePreference
 } = require('../features/predictive-input');
 
 const CID = '11111111-1111-1111-1111-111111111111';
@@ -132,6 +134,17 @@ test('LanguageService.recentTurn incrementally pages trailing steps and rejects 
   const recovered = await ls.recentTurn(CID, undefined, busyWin);
   assert.equal(recovered.idle, true);
   assert.equal(recovered.turnKey, '6:msg-2');
+
+  // Historical step carrying CORTEX_STEP_STATUS_INVALID (e.g. tool argument validation error)
+  // must be treated as terminal rather than poisoning the 20-step tail window.
+  state.steps.push(
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', metadata: { executionId: 'u-3' }, userInput: { items: [{ text: '查一下配置' }] } },
+    { type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_INVALID', metadata: { executionId: 'err-invalid' } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { executionId: 'p-3' }, plannerResponse: { messageId: 'msg-3', response: '已核实完配置并修复完毕。' } }
+  );
+  const afterInvalid = await ls.recentTurn(CID, undefined, {});
+  assert.equal(afterInvalid.idle, true, 'CORTEX_STEP_STATUS_INVALID does not block idle detection');
+  assert.equal(afterInvalid.turnKey, '9:msg-3');
 });
 
 test('PredictiveInput stores secret separately, caches per turnKey, and isolates account changes', async t => {
@@ -653,4 +666,52 @@ test('CdpHub isolates predictive busy/throttle per conversationId and forwards p
 
   assert.deepEqual(activities, [CID_B]);
   assert.equal(received.some(expr => expr.includes('"2"') && expr.includes('会话B建议')), true, 'Switched conversation is not throttled by previous conversation');
+});
+
+test('postChatCompletion prefers direct connection first, caches route affinity, and falls back bidirectionally on timeout/failure', async () => {
+  resetRoutePreference();
+  const order = [];
+
+  // 1. Domestic/Cloudflare-accessible host (like apihub.agnes-ai.com): uses direct FIRST without touching proxy!
+  const res1 = await postChatCompletion('https://apihub.agnes-ai.com/v1/chat/completions', { model: 'agnes-3.0-flash' }, {
+    apiKey: 'sk-test',
+    proxyPort: 7897,
+    directImpl: async () => { order.push('direct-1'); return { status: 200, data: { ok: 1 }, text: '' }; },
+    proxyImpl: async () => { order.push('proxy-1'); return { status: 200, data: { ok: 2 }, text: '' }; }
+  });
+  assert.equal(res1.status, 200);
+  assert.deepEqual(order, ['direct-1'], 'Proxy is bypassed when direct connection succeeds');
+
+  // 2. Overseas blocked host: direct fails handshake -> automatically falls back to proxy and remembers proxy!
+  order.length = 0;
+  const res2 = await postChatCompletion('https://api.blocked-overseas.example/v1/chat/completions', { model: 'gpt-4o-mini' }, {
+    apiKey: 'sk-test',
+    proxyPort: 7897,
+    directImpl: async () => { order.push('direct-fail'); throw new Error('预测直连握手超时'); },
+    proxyImpl: async () => { order.push('proxy-ok'); return { status: 200, data: { via: 'proxy' }, text: '' }; }
+  });
+  assert.equal(res2.data.via, 'proxy');
+  assert.deepEqual(order, ['direct-fail', 'proxy-ok']);
+
+  // Next call to that blocked host goes straight to proxy (sticky route affinity):
+  order.length = 0;
+  await postChatCompletion('https://api.blocked-overseas.example/v1/chat/completions', { model: 'gpt-4o-mini' }, {
+    apiKey: 'sk-test',
+    proxyPort: 7897,
+    directImpl: async () => { order.push('direct-unused'); return { status: 200, data: {}, text: '' }; },
+    proxyImpl: async () => { order.push('proxy-cached'); return { status: 200, data: { via: 'proxy' }, text: '' }; }
+  });
+  assert.deepEqual(order, ['proxy-cached'], 'Subsequent requests reuse verified proxy route without re-probing direct');
+
+  // If proxy later stalls/times out, automatically falls back to direct and flips affinity back to direct:
+  order.length = 0;
+  const res3 = await postChatCompletion('https://api.blocked-overseas.example/v1/chat/completions', { model: 'gpt-4o-mini' }, {
+    apiKey: 'sk-test',
+    proxyPort: 7897,
+    directImpl: async () => { order.push('direct-rescued'); return { status: 200, data: { via: 'direct' }, text: '' }; },
+    proxyImpl: async () => { order.push('proxy-stalled'); throw new Error('预测代理请求超时'); }
+  });
+  assert.equal(res3.data.via, 'direct');
+  assert.deepEqual(order, ['proxy-stalled', 'direct-rescued']);
+  resetRoutePreference();
 });

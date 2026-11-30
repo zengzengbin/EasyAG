@@ -313,7 +313,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
   function poll() {
     if (!enabled || disposed || doc.hidden || !route || !composer?.editor?.isConnected) return;
     if (composing || !isEditorEmpty(composer.editor) || isGeneratingDom(composer)) return;
-    if (pending && Date.now() - pending.at < 16000) return;
+    if (pending && Date.now() - pending.at < 22000) return;
     // Poll gently once we already hold a ready/dismissed/accepted prediction for the current turn;
     // when a new turn finishes, totalSteps advances and backend returns the new turnKey.
     const interval = turnKey ? 2800 : 1800;
@@ -329,9 +329,10 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
   }
 
   function receive(requestId, result) {
-    if (disposed || !pending || pending.requestId !== requestId || pending.conversationId !== conversationId()
-      || result?.conversationId !== pending.conversationId) return;
-    pending = null;
+    if (disposed || !result?.conversationId || result.conversationId !== conversationId()) return;
+    const matchesPending = Boolean(pending && pending.requestId === requestId && pending.conversationId === result.conversationId);
+    if (matchesPending) pending = null;
+    else if (result.state !== 'ready') return;
     if (result.state === 'ready' && typeof result.suggestion === 'string' && result.suggestion && result.turnKey) {
       turnKey = result.turnKey;
       suggestion = (result.turnKey === acceptedTurnKey || result.turnKey === dismissedTurnKey) ? '' : result.suggestion;
