@@ -47,8 +47,8 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 - **导入与导出**：支持导出/导入账号 JSON 备份（**导出文件包含明文登录凭证，严禁分享给他人**）。
 
 #### 2. AG 聊天预测输入（Ghost Text）
-- **外部轻量模型驱动**：支持接入任意 OpenAI 兼容 `/chat/completions` 接口（如 OpenAI、DeepSeek、SiliconFlow、各类聚合网关或本地 Ollama），可配置思考强度 `reasoning_effort`（`none / minimal / low / medium / high`）并支持一键连通性测试；API Key 独立保存在本机 `predictive-secret.json`，永不注入页面 DOM 或写入日志。
-- **无侵入交互**：仅在对话**刚完成回复**时触发一次预测（翻阅历史旧会话静默跳过不耗费 Token），以独立 Shadow DOM 浮层渲染浅灰建议词——按 `Tab` 一键填入输入框，按 `Esc` 忽略；若用户不采纳而直接手动输入或发送，旧预测词立即淘汰，跨轮绝不闪现残留。
+- **外部轻量模型驱动（本机直连优先）**：支持接入任意 OpenAI 兼容 `/chat/completions` 接口（如 OpenAI、DeepSeek、SiliconFlow、各类聚合网关或本地 Ollama），可配置思考强度 `reasoning_effort`（`none / minimal / low / medium / high`）并支持一键连通性测试；默认走**本机直连优先 + 3s 握手超时自动回退本地代理**（国内可达接口免绕代理更快更省流，海外受阻接口自动记忆代理路由）；API Key 独立保存在本机 `predictive-secret.json`，永不注入页面 DOM 或写入日志。
+- **无侵入与多会话并行友好**：仅在对话**刚完成回复**时触发一次预测（翻阅历史旧会话静默跳过不耗费 Token，等待子 Agent / 后台任务期间自动避让），严格隔离左侧边栏并行运行会话干扰，支持后台长对话完成后切回正常预测；以独立 Shadow DOM 浮层渲染浅灰建议词——按 `Tab` 一键填入输入框，按 `Esc` 忽略。
 
 #### 3. 本机 Token 持久化累加账本
 - **只增不减账本**：只读解析本机 `%USERPROFILE%\.gemini\antigravity\brain` 下的 `transcript.jsonl` 用量（全账号本机汇总，零对话正文落盘）；采用持久化累加账本 `token-usage-ledger.json`，即使日后手动清理或删除 `brain` 目录，已入账历史统计依然完整保留。
@@ -58,8 +58,9 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 - **可逆中文界面**（桌面版）：通过 CDP 动态翻译 3,400+ 条界面词条，代码块与编辑区严格豁免；关闭开关即时还原英文，不修改任何安装文件。
 - **增量上下文圆环**（桌面版 & IDE 版）：8 条尾部锚点增量采样（稳态耗时约 `11ms`），实时展示上下文占用百分比、模型输出速度（`tok/s`）以及会话**自动压缩次数**（`已压缩 N 次`）。
 
-#### 5. 启动预检与进程治理
+#### 5. 启动预检、闲置会话归档与进程治理
 - **免 TUN 代理与端口预检**：支持 `7890` / `7897` / `10808` 及自定义本地 HTTP 代理端口；启动前先 TCP 探测 `127.0.0.1:<端口>`（1s 超时），代理未开时立即弹窗拦截并提示本机可用端口。
+- **闲置会话自动软归档**：在「链路与界面」提供 `关闭（默认） / 7天 / 14天 / 30天` 四挡可选及「立即整理」按钮；仅在启动连接、切号重连或手动触发时调用官方本地 `ConversationService` 按最后更新时间软归档超期会话（无常驻后台轮询，强制豁免置顶、星标、运行中及当前正打开的对话，可在 AG「已归档」筛选中随时恢复，不影响持久化 Token 账本）。
 - **彻底退出清理与日志瘦身**：关闭主窗口默认驻留系统托盘；通过托盘「退出应用」退出时，连带清理同安装目录的 `Antigravity.exe`（含脱离父进程的孤儿 `sidecar_sdk`）与 `language_server*.exe`；仅在 AG 未运行时自动清理 `%APPDATA%\Antigravity\logs` 下超过 64MB 的 `.log` 文件。
 
 ### 明确不做
@@ -154,8 +155,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 - **Profile Backup**: Import and export profiles as JSON (**exported JSON files contain live credentials — store them securely and never share them**).
 
 #### 2. Predictive Chat Input (Ghost Text)
-- **Bring Your Own Lightweight Model**: Connect any OpenAI-compatible `/chat/completions` endpoint (OpenAI, DeepSeek, SiliconFlow, API gateways, or local Ollama) with configurable `reasoning_effort` (`none / minimal / low / medium / high`) and built-in connection testing. Your API key is isolated in `predictive-secret.json` and never exposed to AG's DOM or logs.
-- **Non-Intrusive Shadow DOM Overlay**: Fires at most once per newly completed assistant turn (browsing older historical conversations is silently skipped to save tokens). Press `Tab` to accept into the composer or `Esc` to dismiss; typing manually or submitting immediately retires the previous turn's suggestion so stale predictions never flash across turns.
+- **Bring Your Own Lightweight Model (Direct-First Routing)**: Connect any OpenAI-compatible `/chat/completions` endpoint (OpenAI, DeepSeek, SiliconFlow, API gateways, or local Ollama) with configurable `reasoning_effort` (`none / minimal / low / medium / high`) and built-in connection testing. Uses **direct-first routing with sticky 3s-handshake fallback to your local proxy** so domestic/CDN-reachable endpoints respond faster without proxy overhead. Your API key is isolated in `predictive-secret.json` and never exposed to AG's DOM or logs.
+- **Non-Intrusive & Parallel-Safe Overlay**: Fires at most once per newly completed assistant turn (skipping older historical chats and yielding while subagents or background tasks run), and isolates panel scope so parallel conversations running in the sidebar never block the active chat. Press `Tab` to accept into the composer or `Esc` to dismiss.
 
 #### 3. Persistent Local Token Ledger
 - **Monotonic Cumulative Ledger**: Read-only parser over local `%USERPROFILE%\.gemini\antigravity\brain` `transcript.jsonl` logs across all accounts on the device. Persists aggregated counts in `token-usage-ledger.json` (zero conversation text saved), preserving historical totals even after you clean up or delete `brain` directories.
@@ -165,8 +166,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 - **Reversible Chinese UI** (Desktop): Dynamically translates 3,400+ UI strings via CDP while strictly excluding code blocks, editors, and terminal areas; toggling off restores original English text instantly without touching installation files.
 - **Incremental Context Ring** (Desktop & IDE): Tail-anchored incremental trajectory sampling (~`11ms` steady-state) displaying context window usage %, generation speed (`tok/s`), and automatic **context compaction count**.
 
-#### 5. Launch Preflight & Process-Tree Hygiene
+#### 5. Launch Preflight, Auto-Archive & Process-Tree Hygiene
 - **TUN-Free Proxy & Port Preflight**: Passes local HTTP proxy flags (`7890` / `7897` / `10808` / custom) to Antigravity after verifying `127.0.0.1:<port>` via a 1s TCP preflight probe — blocking broken launches upfront if your proxy client isn't running.
+- **Optional Inactive Conversation Auto-Archive**: Choose `Off (default) / 7d / 14d / 30d` plus a one-click **Organize Now (`立即整理`)** action under *Network & UI*. Soft-archives inactive conversations via local `ConversationService` once on launch/account-switch without background polling — automatically protecting pinned, starred, running, and currently open chats (restorable anytime in AG's *Archived* filter without affecting the Token ledger).
 - **Complete Process-Tree Cleanup & Log Pruning**: Closing the main window minimizes EasyAG to the system tray; choosing **Quit** from the tray cleanly terminates `Antigravity.exe` (including orphaned `sidecar_sdk` workers) and `language_server*.exe` under the active installation path. Oversized direct `.log` files (`>64MB` in `%APPDATA%\Antigravity\logs`) are safely pruned only while Antigravity is not running.
 
 ### Explicit Non-Goals
