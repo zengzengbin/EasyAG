@@ -157,7 +157,7 @@ function installContextWidget(win, doc, enabled, report, readConversationId) {
           make("dd", {"id": "compactions"})
         ),
         make("div", {},
-          make("dt", {}, "缓存命中率"),
+          make("dt", {}, "最近请求缓存命中"),
           make("dd", {"id": "cache"})
         ),
         make("div", {},

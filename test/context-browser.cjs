@@ -77,6 +77,7 @@ async function main() {
     await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('trigger').click()");
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('details').matches(':popover-open')"), true);
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('compactions').textContent"), '1 次');
+    assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('cache').previousElementSibling.textContent"), '最近请求缓存命中');
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('cache').textContent"), '96.2% (68.1K / 70.8K)');
     assert.match(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('trigger').title"), /已压缩 1 次/);
     assert.doesNotMatch(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('trigger').title"), /缓存/);

@@ -189,6 +189,7 @@ test('cache hit rate renders cold 0%, full 100% and missing fallback in details 
   cold.cache = { hitRate: 0, cacheReadTokens: 0, totalInputTokens: 16393 };
   f.win.__easyagContext.receive(f.sent[0].requestId, cold);
   const trigger = f.shadow.getElementById('trigger');
+  assert.equal(f.shadow.getElementById('cache').parentElement.children[0].children[0].textContent, '最近请求缓存命中');
   assert.equal(f.shadow.getElementById('cache').textContent, '0% (0 / 16.4K)');
   assert.doesNotMatch(trigger.title, /缓存/);
   assert.doesNotMatch(trigger.attrs['aria-label'], /缓存/);
