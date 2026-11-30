@@ -9,7 +9,9 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
   let node, shadow, ghostTextNode, hintNode, composer, hiddenPlaceholder = null;
   let route = '', turnKey = null, suggestion = '', acceptedTurnKey = null, dismissedTurnKey = null;
   let pending = null, lastFetch = 0, sequence = 0, composing = false, disposed = false;
+  let lastActivityRoute = '', lastActivityAt = 0;
   let observer, resizeObserver, frame, boundEditor = null;
+  const routeMemory = new Map();
 
   const conversationId = () => {
     if (readConversationId) return readConversationId(win, doc);
@@ -57,19 +59,31 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     return raw.length === 0;
   }
 
+  function hasNavigationChrome(el) {
+    return Boolean(el?.querySelector?.('nav, aside, [role="navigation"], [data-testid="sidebar-split"], [data-testid="aux-pane-split"]'));
+  }
+
   function panelScope(found) {
     let scope = found?.row?.parentElement;
     if (!scope) return null;
     while (scope.parentElement && scope.parentElement !== doc.body && scope.parentElement !== doc.documentElement) {
-      const triggers = [...scope.parentElement.querySelectorAll('[data-testid="model-selector-trigger"]')].filter(visible);
+      if (scope.matches?.('[data-testid="overview-panel-host"], .antigravity-agent-side-panel')) break;
+      const parent = scope.parentElement;
+      if (parent.matches?.('[data-testid="aux-pane-split"], [data-testid="sidebar-split"]')) break;
+      if (!hasNavigationChrome(scope) && hasNavigationChrome(parent)) break;
+      const triggers = [...parent.querySelectorAll('[data-testid="model-selector-trigger"]')].filter(visible);
       if (triggers.length > 1) break;
-      scope = scope.parentElement;
+      scope = parent;
     }
     return scope;
   }
 
+  function isForeignSurface(el) {
+    return Boolean(el?.closest?.('nav, aside, [role="navigation"], [data-testid="sidebar-split"], [data-testid="aux-pane-split"], a[href*="/c/"]'));
+  }
+
   function isAsyncWaitStatus(el) {
-    if (!visible(el)) return false;
+    if (!visible(el) || isForeignSurface(el)) return false;
     if (el.hasAttribute('data-cascade-id') || el.querySelector?.('[data-testid^="idle-status-browser"]')) return true;
     const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
     if (!text) return false;
@@ -88,12 +102,30 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     const scope = panelScope(found);
     if (!scope) return false;
     for (const row of scope.querySelectorAll('[data-testid="live-status-row"]')) {
-      if (visible(row)) return true;
+      if (visible(row) && !isForeignSurface(row)) return true;
     }
     for (const status of scope.querySelectorAll('[data-testid="idle-status-text"]')) {
       if (isAsyncWaitStatus(status)) return true;
     }
     return false;
+  }
+
+  function notifyActivity(force = false) {
+    if (!enabled || disposed || !route) return;
+    const now = Date.now();
+    if (!force && lastActivityRoute === route && now - lastActivityAt < 4000) return;
+    lastActivityRoute = route;
+    lastActivityAt = now;
+    try {
+      report({ type: 'predictive-activity', conversationId: route });
+    } catch {}
+  }
+
+  function saveRouteMemory(id) {
+    if (!id) return;
+    if (routeMemory.has(id)) routeMemory.delete(id);
+    routeMemory.set(id, { acceptedTurnKey, dismissedTurnKey });
+    while (routeMemory.size > 32) routeMemory.delete(routeMemory.keys().next().value);
   }
 
   function retireActiveSuggestion() {
@@ -229,11 +261,13 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
   function syncRoute() {
     const next = conversationId();
     if (next === route) return;
+    saveRouteMemory(route);
     route = next;
+    const mem = next ? routeMemory.get(next) : null;
     turnKey = null;
     suggestion = '';
-    acceptedTurnKey = null;
-    dismissedTurnKey = null;
+    acceptedTurnKey = mem?.acceptedTurnKey || null;
+    dismissedTurnKey = mem?.dismissedTurnKey || null;
     pending = null;
     lastFetch = 0;
     composing = false;
@@ -256,6 +290,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     composer = found;
     bindEditor(found.editor);
     if (isGeneratingDom(found)) {
+      notifyActivity(false);
       retireActiveSuggestion();
       turnKey = null;
       pending = null;
@@ -301,7 +336,8 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
       turnKey = result.turnKey;
       suggestion = (result.turnKey === acceptedTurnKey || result.turnKey === dismissedTurnKey) ? '' : result.suggestion;
     } else if (result.state === 'throttled') {
-      // Released pending lock so the next poll interval can retry without waiting 16s.
+      // Released pending lock; pull lastFetch back so the next timer tick retries promptly after the 900ms window.
+      lastFetch = Math.min(lastFetch, Date.now() - (turnKey ? 1800 : 800));
     } else if (result.state === 'waiting' || result.state === 'unavailable' || result.state === 'disabled' || result.state === 'unconfigured') {
       turnKey = null;
       suggestion = '';
@@ -340,6 +376,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
     if (!box || !ed || isEditorEmpty(ed)) return;
     const btn = event.target?.closest?.('button');
     if (!btn || !box.contains(btn) || btn === composer.anchor || btn.closest('#easyag-context-monitor')) return;
+    notifyActivity(true);
     retireActiveSuggestion();
     turnKey = null;
     pending = null;
@@ -354,6 +391,7 @@ function installPredictiveWidget(win, doc, enabled, report, readConversationId) 
       return;
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !isEditorEmpty(ed)) {
+      notifyActivity(true);
       retireActiveSuggestion();
       turnKey = null;
       pending = null;

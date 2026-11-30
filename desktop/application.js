@@ -60,6 +60,11 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       ? contextMonitor.sample(id) : Promise.resolve({ conversationId: id, state: 'unavailable', context: null, speed: null }),
     onPredict: (id, knownTurnKey) => settings.get().enablePredictiveInput && session?.phase === 'running' && !testMode
       ? predictiveInput.suggest(id, knownTurnKey) : Promise.resolve({ conversationId: id, state: 'disabled', turnKey: null, suggestion: '' }),
+    onPredictActivity: id => {
+      if (settings.get().enablePredictiveInput && session?.phase === 'running' && !testMode) {
+        predictiveInput.markActive(id);
+      }
+    },
     onStop: () => { contextMonitor.reset(); predictiveInput.reset(); },
     onStatus: status => {
       const key = JSON.stringify([status.cdpSockets, status.cdpTargets, status.cdpError]);

@@ -21,7 +21,7 @@ async function main() {
   const ide = process.argv.includes('--ide');
   if (!executable || !fs.existsSync(executable)) throw new Error('Supply an installed Chromium executable');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-context-browser-'));
-  const html = `<!doctype html><html><head>${ide ? '<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for &apos;script&apos;; trusted-types &apos;none&apos;">' : ''}<style>
+  const html = `<!doctype html><html><head><meta charset="utf-8">${ide ? '<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for &apos;script&apos;; trusted-types &apos;none&apos;">' : ''}<style>
     body{background:#202124;color:#eee;font:13px system-ui;padding:40px;margin:0}
     .composer{width:min(650px,100%);border:1px solid #555;padding:10px;box-sizing:border-box}
     .editor-wrap{position:relative;width:100%}
@@ -194,6 +194,45 @@ async function main() {
     }
     assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false, 'Prediction resumes once subagent finishes');
     assert.equal(await evaluate("document.getElementById('easyag-predictive-input').shadowRoot.getElementById('ghost-text').textContent"), '导出最终成片并归档');
+    // Regression: background parallel conversations running in the left sidebar or auxiliary pane
+    // must NEVER suppress predictive input on the active idle conversation, and route switching
+    // must remember per-conversation dismissals while reporting predictive-activity on submit.
+    await evaluate("(()=>{const sb=document.createElement('nav');sb.id='parallel-sidebar';sb.setAttribute('data-testid','sidebar-split');const link=document.createElement('a');link.href='/c/99999999-9999-9999-9999-999999999999';const st=document.createElement('span');st.setAttribute('data-testid','idle-status-text');st.setAttribute('data-cascade-id','99999999-9999-9999-9999-999999999999');st.textContent='Waiting for subagent';const lr=document.createElement('div');lr.setAttribute('data-testid','live-status-row');lr.textContent='Working';link.append(st,lr);sb.appendChild(link);const aux=document.createElement('aside');aux.id='parallel-aux';aux.setAttribute('data-testid','aux-pane-split');const auxSt=document.createElement('span');auxSt.setAttribute('data-testid','idle-status-text');auxSt.textContent='2 tasks running';aux.appendChild(auxSt);document.body.insertBefore(sb,document.body.firstChild);document.body.appendChild(aux);window.predTurn='7:m7-parallel';window.predText='并行会话互不干扰';})()");
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.shadowRoot?.getElementById('ghost-text')?.textContent === '并行会话互不干扰' && !document.getElementById('easyag-predictive-input').hidden")) break;
+      await sleep(120);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false, 'Sidebar/aux parallel running indicators never block active conversation prediction');
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').shadowRoot.getElementById('ghost-text').textContent"), '并行会话互不干扰');
+    // Dismiss on current route (otherId), switch to id, then switch back to otherId -> dismissed turn stays hidden even after poll returns it
+    await evaluate("document.getElementById('editor').focus()");
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await sleep(80);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true);
+    await evaluate("window.predTurn='1:id-ready';window.predText='另一并行会话建议'");
+    await evaluate(ide ? `window.ideOwner.props.cascadeId='${id}'` : `history.pushState({},'', '/c/${id}')`);
+    for (let attempt = 0; attempt < 35; attempt++) {
+      if (await evaluate("document.getElementById('easyag-predictive-input')?.shadowRoot?.getElementById('ghost-text')?.textContent === '另一并行会话建议' && !document.getElementById('easyag-predictive-input').hidden")) break;
+      await sleep(120);
+    }
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), false, 'Switched parallel conversation shows its own prediction immediately');
+    const callsBeforeReturn = await evaluate("calls.filter(c => c.type === 'predictive-suggest').length");
+    await evaluate("window.predTurn='7:m7-parallel';window.predText='并行会话互不干扰'");
+    await evaluate(ide ? `window.ideOwner.props.cascadeId='${otherId}'` : `history.pushState({},'', '/c/${otherId}')`);
+    for (let attempt = 0; attempt < 25; attempt++) {
+      if ((await evaluate("calls.filter(c => c.type === 'predictive-suggest').length")) > callsBeforeReturn) break;
+      await sleep(100);
+    }
+    await sleep(80);
+    assert.equal(await evaluate("document.getElementById('easyag-predictive-input').hidden"), true, 'Returning to previous conversation keeps dismissed turn hidden');
+    await evaluate("document.getElementById('editor').focus()");
+    await socket.command('Input.insertText', { text: '发一条新并行消息' });
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await socket.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await sleep(80);
+    assert.equal(await evaluate(`calls.some(c => c.type === 'predictive-activity' && c.conversationId === '${otherId}')`), true, 'Submitting emits predictive-activity for background completion tracking');
+    await evaluate("document.getElementById('parallel-sidebar').remove();document.getElementById('parallel-aux').remove();document.getElementById('editor').textContent=''");
     await evaluate(`(${installPredictiveWidget.toString()})(window,document,false,()=>{})`);
     assert.equal(await evaluate("Boolean(document.getElementById('easyag-predictive-input'))"), false);
     console.log(`PASS: ${ide ? 'IDE Trusted Types and same-URL switching' : 'desktop routing'}, context ring, details, close/reopen, Escape/outside click, narrow recovery, native hit targets, predictive ghost text + Tab/Escape and cleanup`);

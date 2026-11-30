@@ -340,6 +340,19 @@ class PredictiveInput {
     }
   }
 
+  markActive(conversationId) {
+    if (!GUID.test(conversationId)) return false;
+    const id = conversationId.toLowerCase();
+    const activeSinceMs = this.now();
+    const existing = this.sessions.get(id);
+    if (existing) {
+      this._setSession(id, { ...existing, activeSinceMs });
+    } else {
+      this._setSession(id, { seenKey: null, staleKey: null, activeSinceMs });
+    }
+    return true;
+  }
+
   async suggest(conversationId, knownTurnKey = '') {
     if (!GUID.test(conversationId)) return { conversationId, state: 'unavailable', turnKey: null, suggestion: '' };
     const id = conversationId.toLowerCase();
@@ -370,14 +383,18 @@ class PredictiveInput {
       const turn = await this.client.recentTurn(id, controller.signal, stepWindow);
       if (generation !== this.generation) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
       if (!turn.idle || !turn.turnKey || !turn.lastAssistantText) {
-        if (!this.sessions.has(id)) {
-          this._setSession(id, { seenKey: null, staleKey: null });
+        const existing = this.sessions.get(id);
+        if (!existing) {
+          this._setSession(id, { seenKey: null, staleKey: null, activeSinceMs: this.now() });
+        } else if (!existing.activeSinceMs) {
+          this._setSession(id, { ...existing, activeSinceMs: this.now() });
         }
         return { conversationId: id, state: 'waiting', turnKey: null, suggestion: '' };
       }
 
-      if (this.cache.has(turn.turnKey)) {
-        const cached = this.cache.get(turn.turnKey);
+      const cacheKey = `${id}:${turn.turnKey}`;
+      if (this.cache.has(cacheKey)) {
+        const cached = this.cache.get(cacheKey);
         this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
         return {
           conversationId: id,
@@ -396,12 +413,21 @@ class PredictiveInput {
         this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
       } else if (session.staleKey === turn.turnKey) {
         return { conversationId: id, state: 'stale', turnKey: turn.turnKey, suggestion: '' };
+      } else if (session.seenKey === null) {
+        if (typeof turn.finishedAtMs === 'number' && Number.isFinite(turn.finishedAtMs)
+          && typeof session.activeSinceMs === 'number'
+          && turn.finishedAtMs < session.activeSinceMs - 10000
+          && !this._isFreshReply(turn.finishedAtMs)) {
+          this._setSession(id, { seenKey: turn.turnKey, staleKey: turn.turnKey, activeSinceMs: session.activeSinceMs });
+          return { conversationId: id, state: 'stale', turnKey: turn.turnKey, suggestion: '' };
+        }
+        this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
       } else if (session.seenKey !== turn.turnKey) {
         this._setSession(id, { seenKey: turn.turnKey, staleKey: null });
       }
 
-      if (this.inflight.has(turn.turnKey)) {
-        const suggestion = await this.inflight.get(turn.turnKey);
+      if (this.inflight.has(cacheKey)) {
+        const suggestion = await this.inflight.get(cacheKey);
         return { conversationId: id, state: suggestion ? 'ready' : 'empty', turnKey: turn.turnKey, suggestion };
       }
 
@@ -415,15 +441,15 @@ class PredictiveInput {
           { role: 'user', content: buildUserPrompt(turn) }
         ]
       });
-      this.inflight.set(turn.turnKey, task);
+      this.inflight.set(cacheKey, task);
       let suggestion = '';
       try {
         suggestion = await task;
       } finally {
-        if (this.inflight.get(turn.turnKey) === task) this.inflight.delete(turn.turnKey);
+        if (this.inflight.get(cacheKey) === task) this.inflight.delete(cacheKey);
       }
       if (generation !== this.generation) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
-      this._remember(turn.turnKey, suggestion);
+      this._remember(cacheKey, suggestion);
       return { conversationId: id, state: suggestion ? 'ready' : 'empty', turnKey: turn.turnKey, suggestion };
     } catch {
       return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };

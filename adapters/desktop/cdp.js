@@ -105,8 +105,8 @@ class CdpConnection {
 }
 
 class CdpHub {
-  constructor({ port = 9333, profile, target = 'hub', source, onStatus = () => {}, onMetrics, onPredict, onStop = () => {}, discover }) {
-    Object.assign(this, { port, profile, target, source, onStatus, onMetrics, onPredict, onStop });
+  constructor({ port = 9333, profile, target = 'hub', source, onStatus = () => {}, onMetrics, onPredict, onPredictActivity, onStop = () => {}, discover }) {
+    Object.assign(this, { port, profile, target, source, onStatus, onMetrics, onPredict, onPredictActivity, onStop });
     this.binding = '__easyagReport_' + randomUUID().replaceAll('-', '');
     this.discover = discover || (() => this.findTargets());
     this.sessions = new Map();
@@ -159,6 +159,8 @@ class CdpHub {
         } else if (event.type === 'predictive-suggest' && this.onPredict && GUID.test(event.conversationId)
           && typeof event.requestId === 'string' && /^\d{1,10}$/.test(event.requestId)) {
           void this.predict(connection, params.executionContextId, event);
+        } else if (event.type === 'predictive-activity' && this.onPredictActivity && GUID.test(event.conversationId)) {
+          this.onPredictActivity(event.conversationId.toLowerCase());
         } else if (event.type === 'predictive-insert' && GUID.test(event.conversationId)
           && typeof event.text === 'string' && event.text.length > 0 && event.text.length <= 200) {
           void this.insertText(connection, params.executionContextId, event);
@@ -176,12 +178,18 @@ class CdpHub {
         expression: `window.__easyagPredictive?.receive(${JSON.stringify(event.requestId)}, ${JSON.stringify({ conversationId: targetCid, state, turnKey: null, suggestion: '' })});`
       }).catch(() => {});
     };
-    if (connection.predictBusy || Date.now() - (connection.predictAt || 0) < 900) {
+    const states = connection.predictStates || (connection.predictStates = new Map());
+    const prev = states.get(targetCid);
+    const inflight = connection.predictInflight || 0;
+    if (prev?.busy || inflight >= 4 || (prev && Date.now() - prev.at < 900)) {
       release('throttled');
       return;
     }
-    connection.predictBusy = true;
-    connection.predictAt = Date.now();
+    const entry = { busy: true, at: Date.now() };
+    states.delete(targetCid);
+    states.set(targetCid, entry);
+    while (states.size > 64) states.delete(states.keys().next().value);
+    connection.predictInflight = inflight + 1;
     const generation = connection.injectGeneration;
     try {
       const location = await connection.command('Runtime.evaluate', { expression: `({ href: location.href, conversationId: (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}), csrf: ((window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken) || (window.localStorage && window.localStorage.getItem && window.localStorage.getItem('agy_session_csrf_token')) || '') })`, contextId, returnByValue: true });
@@ -201,7 +209,10 @@ class CdpHub {
         expression: `if (location.href === ${JSON.stringify(href)} && (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}) === ${JSON.stringify(targetCid)}) window.__easyagPredictive?.receive(${JSON.stringify(event.requestId)}, ${payload});` });
     } catch {
       release('unavailable');
-    } finally { connection.predictBusy = false; }
+    } finally {
+      entry.busy = false;
+      connection.predictInflight = Math.max(0, (connection.predictInflight || 1) - 1);
+    }
   }
 
   async insertText(connection, contextId, event) {

@@ -512,3 +512,145 @@ test('PredictiveInput treats NONE sentinel on mid-workflow subagent handoff as e
   assert.equal(finalRes.suggestion, '导出最终成片并归档');
   assert.equal(modelCalls, 2);
 });
+
+test('PredictiveInput markActive preserves background parallel completions beyond 2min and isolates per-conversation cache', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-predictive-parallel-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const settings = createSettings(path.join(tmp, 'settings.json'));
+  settings.update({ enablePredictiveInput: true });
+
+  const BG_NEW = '66666666-6666-6666-6666-666666666666';
+  const RESUMED_OLD = '77777777-7777-7777-7777-777777777777';
+  let fakeNow = 1_800_000_000_000;
+  const turns = new Map([
+    [RESUMED_OLD, {
+      idle: true,
+      totalSteps: 10,
+      turnKey: '10:10',
+      finishedAtMs: fakeNow - 3 * 24 * 60 * 60 * 1000,
+      lastUserText: '三天前的问题',
+      lastAssistantText: '三天前的回答'
+    }]
+  ]);
+
+  let llmCalls = 0;
+  const service = new PredictiveInput({
+    dataDir: tmp,
+    settings,
+    now: () => fakeNow,
+    languageService: {
+      async call() { return { userStatus: { email: 'dev@example.test' } }; },
+      async recentTurn(id) { return turns.get(id); }
+    },
+    events: { log() {}, publish() {} },
+    transport: async (_url, body) => {
+      llmCalls++;
+      const text = body.messages[1].content;
+      const reply = text.includes('后台新建任务') ? '验收后台任务产物' : '提交恢复会话改动';
+      return { status: 200, data: { choices: [{ message: { content: reply } }] }, text: '' };
+    }
+  });
+  service.setApiKey('sk-test-parallel-9999');
+
+  // 1. User submits in BG_NEW and immediately switches to another conversation;
+  // BG_NEW finishes 2min later, and user only switches back 10min later (8min old > 2min window).
+  assert.equal(service.markActive(BG_NEW), true);
+  turns.set(BG_NEW, {
+    idle: true,
+    totalSteps: 10,
+    turnKey: '10:10', // intentionally same fallback turnKey string as RESUMED_OLD to verify cache scoping
+    finishedAtMs: fakeNow + 2 * 60 * 1000,
+    lastUserText: '后台新建任务',
+    lastAssistantText: '后台任务已完成，需要验收吗？'
+  });
+  fakeNow += 10 * 60 * 1000;
+  const bgRes = await service.suggest(BG_NEW);
+  assert.equal(bgRes.state, 'ready');
+  assert.equal(bgRes.suggestion, '验收后台任务产物');
+  assert.equal(llmCalls, 1);
+
+  // 2. User opens 3-day-old RESUMED_OLD and immediately hits Enter (markActive),
+  // an early poll before step 11 starts still sees the 3-day-old reply -> stays stale (0 LLM calls, no cache leak from BG_NEW).
+  assert.equal(service.markActive(RESUMED_OLD), true);
+  const earlyPoll = await service.suggest(RESUMED_OLD);
+  assert.equal(earlyPoll.state, 'stale');
+  assert.equal(earlyPoll.suggestion, '');
+  assert.equal(llmCalls, 1);
+
+  // Once RESUMED_OLD finishes its new turn 6min later and user switches back 12min later, it predicts normally.
+  turns.set(RESUMED_OLD, {
+    idle: true,
+    totalSteps: 12,
+    turnKey: '12:new-reply',
+    finishedAtMs: fakeNow + 6 * 60 * 1000,
+    lastUserText: '继续改造',
+    lastAssistantText: '改造完成，要提交吗？'
+  });
+  fakeNow += 12 * 60 * 1000;
+  const resumedRes = await service.suggest(RESUMED_OLD);
+  assert.equal(resumedRes.state, 'ready');
+  assert.equal(resumedRes.suggestion, '提交恢复会话改动');
+  assert.equal(llmCalls, 2);
+});
+
+test('CdpHub isolates predictive busy/throttle per conversationId and forwards predictive-activity', async t => {
+  const server = new WebSocket.Server({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const CID_B = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+  const received = [];
+  const activities = [];
+  let current;
+  let activeCid = CID;
+  server.on('connection', socket => {
+    current = socket;
+    socket.on('message', raw => {
+      const req = JSON.parse(raw);
+      let result = {};
+      if (req.method === 'Page.getFrameTree') result = { frameTree: { frame: { id: 'main' } } };
+      if (req.method === 'Runtime.enable') {
+        socket.send(JSON.stringify({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, auxData: { isDefault: true, frameId: 'main' } } } }));
+      }
+      if (req.method === 'Page.addScriptToEvaluateOnNewDocument') result = { identifier: 'pred-par' };
+      if (req.method === 'Runtime.evaluate' && req.params.expression.startsWith('({ href:')) {
+        const pageUrl = `http://127.0.0.1:${server.address().port}/c/${activeCid}`;
+        result = { result: { value: { href: pageUrl, conversationId: activeCid, csrf: 'csrf_token_valid_123456' } } };
+      } else if (req.method === 'Runtime.evaluate' && req.params.expression.includes('__easyagPredictive')) {
+        received.push(req.params.expression);
+      }
+      socket.send(JSON.stringify({ id: req.id, result }));
+    });
+  });
+  const target = { type: 'page', url: `http://127.0.0.1:${server.address().port}/c/${CID}`, webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/page` };
+  const hub = new CdpHub({
+    source: () => 'void 0',
+    onPredict: async id => {
+      if (id === CID) await new Promise(r => setTimeout(r, 120));
+      return { conversationId: id, state: 'ready', turnKey: `2:${id.slice(0, 4)}`, suggestion: id === CID ? '会话A建议' : '会话B建议' };
+    },
+    onPredictActivity: id => activities.push(id),
+    discover: async () => [target]
+  });
+  t.after(async () => {
+    await hub.stop();
+    for (const s of server.clients) s.terminate();
+    await new Promise(resolve => server.close(resolve));
+  });
+  hub.running = true;
+  await hub.tick();
+
+  const emit = payload => current.send(JSON.stringify({
+    method: 'Runtime.bindingCalled',
+    params: { name: hub.binding, executionContextId: 7, payload: JSON.stringify(payload) }
+  }));
+
+  emit({ type: 'predictive-activity', conversationId: CID_B });
+  emit({ type: 'predictive-suggest', requestId: '1', conversationId: CID });
+  await new Promise(r => setTimeout(r, 25));
+  // User immediately switches sidebar to CID_B while CID is still awaiting LLM and within 900ms:
+  activeCid = CID_B;
+  emit({ type: 'predictive-suggest', requestId: '2', conversationId: CID_B });
+  await new Promise(r => setTimeout(r, 160));
+
+  assert.deepEqual(activities, [CID_B]);
+  assert.equal(received.some(expr => expr.includes('"2"') && expr.includes('会话B建议')), true, 'Switched conversation is not throttled by previous conversation');
+});
