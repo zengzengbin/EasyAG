@@ -17,6 +17,7 @@ const { ContextMonitor } = require('../features/context-monitor');
 const { PredictiveInput } = require('../features/predictive-input');
 const { QuotaRemote } = require('../features/quota-remote');
 const { LogCleanup } = require('../features/log-cleanup');
+const { AutoArchive } = require('../features/auto-archive');
 const { TokenUsage } = require('../features/token-usage');
 
 function createApplication({ rootDir, dataDir, native = false, testMode = false, fetchBytes, onClose = () => {} }) {
@@ -53,6 +54,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let session;
   let lastStatus = '';
+  let prevCdpSockets = 0;
   const cdp = new CdpHub({
     profile: desktop.profile,
     source: (binding, target) => rendererSource(dictionary, settings.get(), binding, target),
@@ -65,13 +67,25 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
         predictiveInput.markActive(id);
       }
     },
-    onStop: () => { contextMonitor.reset(); predictiveInput.reset(); },
+    onStop: () => { prevCdpSockets = 0; contextMonitor.reset(); predictiveInput.reset(); autoArchive.stop(); },
     onStatus: status => {
+      const wasConnected = prevCdpSockets > 0;
+      prevCdpSockets = status.cdpSockets || 0;
+      if (!wasConnected && prevCdpSockets > 0 && !testMode && settings.get().autoArchiveDays > 0) {
+        autoArchive.scheduleAfterConnect();
+      }
       const key = JSON.stringify([status.cdpSockets, status.cdpTargets, status.cdpError]);
       if (key === lastStatus) return;
       lastStatus = key;
       events.publish({ status: status.cdpSockets ? '增强功能已连接' : '等待连接', ...session.snapshot(), ...status });
     }
+  });
+  const autoArchive = new AutoArchive({
+    settings,
+    languageService,
+    events,
+    isRunning: () => !testMode && session?.phase === 'running',
+    activeConversationIds: () => cdp.activeConversationIds()
   });
   session = new Session({ settings, desktop, cdp, events, host, testMode, onStart: ({ target, pid }) => {
     contextMonitor.client.profile = target.profile;
@@ -79,7 +93,9 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     contextMonitor.client.parentPid = pid;
     contextMonitor.reset();
     predictiveInput.reset();
+    autoArchive.stop();
   }, onStop: () => {
+    autoArchive.stop();
     if (!testMode && settings.get().enableLogCleanup) void logCleanup.run();
   } });
   const updater = new Updater({
@@ -98,7 +114,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, updater, accounts, quotaRemote, tokenUsage,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, updater, accounts, quotaRemote, tokenUsage,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};
@@ -107,6 +123,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       return {
         ...currentSettings, ...session.snapshot(), ...cdp.status, ...updater.currentState(),
         ...predictiveInput.keyStatus(),
+        ...autoArchive.status(),
         dictEntries: Object.keys(dictionary).length,
         capabilities: active.capabilities || desktop.capabilities,
         targets: allTargets,
@@ -161,6 +178,16 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
         events.log('SYSTEM', next.enableLogCleanup ? 'AG 日志自动清理已开启' : 'AG 日志自动清理已关闭', 'tag-proxy');
         if (next.enableLogCleanup && !testMode) void logCleanup.run();
       }
+      if (next.autoArchiveDays !== previous.autoArchiveDays) {
+        events.log('SYSTEM', next.autoArchiveDays > 0
+          ? `闲置会话自动归档已设为 ${next.autoArchiveDays} 天（跳过置顶/星标/运行中）`
+          : '闲置会话自动归档已关闭', 'tag-proxy');
+        if (next.autoArchiveDays > 0 && !testMode && session.phase === 'running') {
+          autoArchive.scheduleAfterConnect(400);
+        } else if (!next.autoArchiveDays) {
+          autoArchive.stop();
+        }
+      }
       if (input.enableProxy !== undefined && input.enableProxy !== previous.enableProxy) {
         events.log('SYSTEM', next.enableProxy ? `免 TUN 代理已开启（127.0.0.1:${next.port}）` : '免 TUN 代理已关闭（直连模式）', 'tag-proxy');
       }
@@ -213,6 +240,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       if (closing) return closing;
       closing = (async () => {
         events.log('SYSTEM', '正在退出: ' + reason, 'tag-warn');
+        autoArchive.stop();
         const result = await session.close(reason);
         host.dispose();
         api.close();

@@ -1,6 +1,7 @@
 const { readJson, writeJson } = require('./storage');
 
 const PREDICTIVE_REASONING_EFFORTS = Object.freeze(['', 'none', 'minimal', 'low', 'medium', 'high']);
+const AUTO_ARCHIVE_DAYS = Object.freeze([0, 7, 14, 30]);
 
 const DEFAULTS = Object.freeze({
   port: 7890,
@@ -8,6 +9,7 @@ const DEFAULTS = Object.freeze({
   enableContextMonitor: true,
   enableProxy: true,
   enableLogCleanup: true,
+  autoArchiveDays: 0,
   enablePredictiveInput: false,
   predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
   predictiveModel: 'agnes-3.0-flash',
@@ -30,6 +32,11 @@ function normalizeSettings(input = {}, previous = DEFAULTS) {
       if (typeof input[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`);
       result[key] = input[key];
     }
+  }
+  if (input.autoArchiveDays !== undefined) {
+    const days = Number(input.autoArchiveDays);
+    if (!AUTO_ARCHIVE_DAYS.includes(days)) throw new Error('自动归档周期仅支持 关闭 / 7 / 14 / 30 天');
+    result.autoArchiveDays = days;
   }
   if (input.predictiveBaseUrl !== undefined) {
     if (typeof input.predictiveBaseUrl !== 'string') throw new Error('predictiveBaseUrl 必须是字符串');
@@ -103,4 +110,4 @@ function assertLaunchSettingsMutable(input, previous, phase) {
   }
 }
 
-module.exports = { DEFAULTS, PREDICTIVE_REASONING_EFFORTS, normalizeSettings, createSettings, assertLaunchSettingsMutable };
+module.exports = { DEFAULTS, PREDICTIVE_REASONING_EFFORTS, AUTO_ARCHIVE_DAYS, normalizeSettings, createSettings, assertLaunchSettingsMutable };

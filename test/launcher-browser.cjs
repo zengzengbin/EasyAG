@@ -19,7 +19,7 @@ async function main() {
   const calls = [];
   const status = {
     activeTarget: 'hub', phase: 'idle', port: 7890, enableProxy: true,
-    enableI18n: true, enableContextMonitor: true, enableLogCleanup: true,
+    enableI18n: true, enableContextMonitor: true, enableLogCleanup: true, autoArchiveDays: 0,
     enablePredictiveInput: true, predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
     predictiveModel: 'agnes-3.0-flash', predictiveReasoningEffort: 'low', predictiveKeyConfigured: true, predictiveKeyMasked: 'sk-tes••••1234',
     clientRunning: false,
@@ -62,6 +62,12 @@ async function main() {
     if (route === '/api/config') {
       if (input.targetApp) status.activeTarget = input.targetApp;
       if (typeof input.enablePredictiveInput === 'boolean') status.enablePredictiveInput = input.enablePredictiveInput;
+      if (typeof input.autoArchiveDays === 'number') status.autoArchiveDays = input.autoArchiveDays;
+    }
+    if (route === '/api/auto-archive/run') {
+      status.autoArchiveLastAt = Date.now();
+      status.autoArchiveLastCount = 3;
+      result = { ok: true, days: input.days || status.autoArchiveDays, scanned: 15, archived: 3, protectedCount: 2, failed: 0 };
     }
     if (route === '/api/predictive/config') {
       if (input.baseUrl) status.predictiveBaseUrl = input.baseUrl;
@@ -301,6 +307,20 @@ async function main() {
     assert.match(await evaluate("document.getElementById('systemSummaryText').textContent"), /代理 :7890 · 汉化 · 圆环 · 预测 · 清日志/);
     await click('systemCollapseBtn');
     assert.equal(await evaluate("document.getElementById('systemCard').classList.contains('is-collapsed')"), false);
+    assert.equal(await evaluate("document.querySelector('[data-archive-days=\"0\"]').classList.contains('active')"), true);
+    assert.equal(await evaluate("document.getElementById('runAutoArchiveBtn').disabled"), true, 'Run button disabled when auto-archive is off');
+    await evaluate("document.querySelector('[data-archive-days=\"14\"]').click()");
+    await waitFor("document.querySelector('[data-archive-days=\"14\"]').classList.contains('active')");
+    assert.match(await evaluate("document.getElementById('systemSummaryText').textContent"), /归档14天/);
+    assert.ok(calls.some(call => call.route === '/api/config' && call.input.autoArchiveDays === 14));
+    status.clientRunning = true;
+    status.phase = 'running';
+    await waitFor("document.getElementById('runAutoArchiveBtn').disabled === false");
+    await click('runAutoArchiveBtn');
+    await waitFor("document.getElementById('autoArchiveStatusBadge').textContent.includes('上次归档 3 个')");
+    assert.ok(calls.some(call => call.route === '/api/auto-archive/run' && call.input.days === 14));
+    status.clientRunning = false;
+    status.phase = 'idle';
 
     // Token usage panel: expand panel -> models grouped by base family -> expand effort breakdown (default collapsed)
     await waitFor("document.getElementById('tokenUsageHeadline').textContent.includes('今日 1.25M · 累计 10M')");

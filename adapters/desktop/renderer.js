@@ -20,6 +20,11 @@ function rendererSource(dictionary, settings, binding, target = 'hub') {
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount, { once: true });
     else mount();
+    try {
+      return (window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken)
+        || (window.localStorage && window.localStorage.getItem && window.localStorage.getItem('agy_session_csrf_token'))
+        || '';
+    } catch { return ''; }
   })();`;
 }
 

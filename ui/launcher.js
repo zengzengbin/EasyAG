@@ -15,6 +15,11 @@ let clientRunningState = false;
 let currentTargets = {};
 let pathModalDismissed = false;
 let predictiveBusy = false;
+let autoArchiveDays = 0;
+let autoArchiveBusy = false;
+let autoArchiveDirtyUntil = 0;
+let autoArchiveLastAt = 0;
+let autoArchiveLastCount = 0;
 const predictiveState = {
   baseUrl: 'https://apihub.agnes-ai.com/v1',
   model: 'agnes-3.0-flash',
@@ -115,6 +120,7 @@ function updateSystemSummaryUi() {
   if (element('contextMonitorToggle')?.checked) tags.push('圆环');
   if (element('predictiveInputToggle')?.checked) tags.push('预测');
   if (element('logCleanupToggle')?.checked) tags.push('清日志');
+  if (autoArchiveDays > 0) tags.push(`归档${autoArchiveDays}天`);
   summaryEl.textContent = tags.join(' · ');
 }
 
@@ -275,6 +281,7 @@ function renderStatus(status) {
     element('predictiveInputToggle').checked = Boolean(status.enablePredictiveInput);
   }
   renderPredictiveUi(status);
+  renderAutoArchiveUi(status);
   if (status.phase && !(launchPending && status.phase === 'idle')) renderPhase(status.phase, activeTargetName);
   if (status.dictEntries !== undefined) {
     element('dictCountBadge').textContent = `· 已载入 ${status.dictEntries} 词条`;
@@ -294,6 +301,59 @@ function renderStatus(status) {
       : '未运行';
     badge.title = status.cdpError || (status.clientRunning ? `${activeTargetName} 正在运行` : `${activeTargetName} 未运行`);
     renderPhase(status.phase || phase, activeTargetName);
+    renderAutoArchiveUi();
+  }
+}
+
+function renderAutoArchiveUi(status = null) {
+  if (status && typeof status === 'object') {
+    if (Date.now() >= autoArchiveDirtyUntil && [0, 7, 14, 30].includes(Number(status.autoArchiveDays))) {
+      autoArchiveDays = Number(status.autoArchiveDays);
+    }
+    if (Number.isFinite(Number(status.autoArchiveLastAt)) && Number(status.autoArchiveLastAt) > 0) {
+      autoArchiveLastAt = Number(status.autoArchiveLastAt);
+    }
+    if (Number.isFinite(Number(status.autoArchiveLastCount)) && Number(status.autoArchiveLastCount) >= 0) {
+      autoArchiveLastCount = Number(status.autoArchiveLastCount);
+    }
+  }
+  document.querySelectorAll('[data-archive-days]').forEach(btn => {
+    const active = Number(btn.dataset.archiveDays) === autoArchiveDays;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  const note = element('autoArchiveStatusBadge');
+  if (note) {
+    if (autoArchiveDays <= 0) {
+      note.textContent = '默认关闭 · 跳过置顶/星标/运行中';
+    } else if (autoArchiveLastAt > 0) {
+      note.textContent = `超 ${autoArchiveDays} 天软归档 · 上次归档 ${autoArchiveLastCount} 个`;
+    } else {
+      note.textContent = `超 ${autoArchiveDays} 天软归档 · 跳过置顶/星标/运行中`;
+    }
+  }
+  const runBtn = element('runAutoArchiveBtn');
+  if (runBtn) {
+    runBtn.textContent = autoArchiveBusy ? '整理中…' : '立即整理';
+    runBtn.disabled = autoArchiveBusy || autoArchiveDays <= 0 || !clientRunningState;
+  }
+  updateSystemSummaryUi();
+}
+
+async function runAutoArchiveNow() {
+  if (autoArchiveBusy || autoArchiveDays <= 0) return;
+  autoArchiveBusy = true;
+  renderAutoArchiveUi();
+  try {
+    await settingsQueue;
+    const res = await api.runAutoArchive(autoArchiveDays);
+    autoArchiveLastAt = Date.now();
+    autoArchiveLastCount = Number(res?.archived) || 0;
+  } catch (error) {
+    report(error);
+  } finally {
+    autoArchiveBusy = false;
+    renderAutoArchiveUi();
   }
 }
 
@@ -336,7 +396,9 @@ function loadSettings(status) {
   element('contextMonitorToggle').checked = status.enableContextMonitor;
   if (element('predictiveInputToggle')) element('predictiveInputToggle').checked = Boolean(status.enablePredictiveInput);
   if (element('logCleanupToggle')) element('logCleanupToggle').checked = status.enableLogCleanup !== false;
+  if ([0, 7, 14, 30].includes(Number(status.autoArchiveDays))) autoArchiveDays = Number(status.autoArchiveDays);
   updateProxyUi(status.enableProxy !== false);
+  renderAutoArchiveUi(status);
   updateSystemSummaryUi();
   renderStatus(status);
 }
@@ -350,6 +412,7 @@ function persistSettings() {
     enableContextMonitor: element('contextMonitorToggle').checked,
     enablePredictiveInput: element('predictiveInputToggle') ? element('predictiveInputToggle').checked : false,
     enableLogCleanup: element('logCleanupToggle') ? element('logCleanupToggle').checked : true,
+    autoArchiveDays,
     targetApp: activeTarget
   };
   settingsQueue = settingsQueue.catch(() => {}).then(() => api.configure(payload));
@@ -1321,6 +1384,7 @@ const actions = {
   'import-account': importAccount,
   'refresh-quota': refreshQuota,
   'refresh-token-usage': refreshTokenUsage,
+  'run-auto-archive': runAutoArchiveNow,
   'open-predictive-modal': openPredictiveModal,
   'dismiss-predictive': dismissPredictiveModal,
   'test-predictive': testPredictiveConnection,
@@ -1345,6 +1409,17 @@ document.addEventListener('click', event => {
         if (res?.targetName) activeTargetName = res.targetName;
         renderPhase(phase, activeTargetName);
       }).catch(report);
+    }
+    return;
+  }
+  const archiveBtn = event.target.closest('[data-archive-days]');
+  if (archiveBtn && !archiveBtn.disabled) {
+    const nextDays = Number(archiveBtn.dataset.archiveDays);
+    if ([0, 7, 14, 30].includes(nextDays) && nextDays !== autoArchiveDays) {
+      autoArchiveDays = nextDays;
+      autoArchiveDirtyUntil = Date.now() + 2500;
+      renderAutoArchiveUi();
+      persistSettings().catch(report);
     }
     return;
   }

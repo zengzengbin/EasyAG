@@ -37,5 +37,6 @@ export const api = {
   configurePredictive: body => request('/api/predictive/config', { body, method: 'POST', timeoutMs: 20000 }),
   testPredictive: body => request('/api/predictive/test', { body, method: 'POST', timeoutMs: 20000 }),
   tokenUsage: () => request('/api/token-usage', { timeoutMs: 20000 }),
-  refreshTokenUsage: (force = false) => request('/api/token-usage/refresh', { body: { force }, method: 'POST', timeoutMs: 30000 })
+  refreshTokenUsage: (force = false) => request('/api/token-usage/refresh', { body: { force }, method: 'POST', timeoutMs: 30000 }),
+  runAutoArchive: days => request('/api/auto-archive/run', { body: days !== undefined ? { days } : {}, method: 'POST', timeoutMs: 30000 })
 };

@@ -169,6 +169,19 @@
               <span class="slider"></span>
             </label>
           </div>
+          <div class="system-row archive-row" id="autoArchiveRow">
+            <div class="system-label">
+              <span class="system-name">闲置会话自动归档</span>
+              <span class="system-note" id="autoArchiveStatusBadge">默认关闭 · 跳过置顶/星标/运行中</span>
+            </div>
+            <div class="system-controls archive-controls" role="group" aria-label="闲置会话自动归档周期">
+              <button type="button" class="quick-tag archive-day-tag active" data-archive-days="0" aria-pressed="true" title="不自动归档会话">关闭</button>
+              <button type="button" class="quick-tag archive-day-tag" data-archive-days="7" aria-pressed="false" title="自动软归档超过 7 天未活跃的会话（可在 AG 已归档筛选中恢复）">7天</button>
+              <button type="button" class="quick-tag archive-day-tag" data-archive-days="14" aria-pressed="false" title="自动软归档超过 14 天未活跃的会话（可在 AG 已归档筛选中恢复）">14天</button>
+              <button type="button" class="quick-tag archive-day-tag" data-archive-days="30" aria-pressed="false" title="自动软归档超过 30 天未活跃的会话（可在 AG 已归档筛选中恢复）">30天</button>
+              <button type="button" class="quick-tag config-tag" id="runAutoArchiveBtn" data-action="run-auto-archive" title="立即按当前所选天数扫描并软归档一次闲置会话（需 AG 已启动连接）" disabled>立即整理</button>
+            </div>
+          </div>
         </div>
       </div>
     </section>

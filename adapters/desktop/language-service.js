@@ -8,6 +8,10 @@ const METHODS = new Set([
   'GetCascadeTrajectoryGeneratorMetadata',
   'GetCascadeTrajectorySteps'
 ]);
+const CONVERSATION_METHODS = new Set([
+  'ListConversations',
+  'UpdateConversation'
+]);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Antigravity 2.34+ stopped passing --csrf_token on the language-server command
@@ -345,14 +349,43 @@ class LanguageService {
     }
   }
 
-  request(server, method, body, signal) {
-    if (!METHODS.has(method)) return Promise.reject(new Error('不支持的统计接口'));
+  async conversationCall(method, body = {}, signal) {
+    if (!CONVERSATION_METHODS.has(method)) throw new Error('不支持的会话接口');
+    const generation = this.generation;
+    const server = await this.discover();
+    if (signal?.aborted || generation !== this.generation) throw new Error('采集已取消');
+    try {
+      return await this.request(server, method, body, signal, '/product.v1.ConversationService/', CONVERSATION_METHODS);
+    } catch (error) {
+      if (generation === this.generation) this.server = null;
+      throw error;
+    }
+  }
+
+  async listConversations({ pageSize = 100, pageToken = '' } = {}, signal) {
+    const size = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 100));
+    const payload = { pageSize: size, includeArchived: false };
+    if (typeof pageToken === 'string' && pageToken.trim()) payload.pageToken = pageToken.trim();
+    return this.conversationCall('ListConversations', payload, signal);
+  }
+
+  async archiveConversation(id, signal) {
+    if (!GUID.test(id)) throw new Error('无效的对话 ID');
+    return this.conversationCall('UpdateConversation', {
+      conversationId: id.toLowerCase(),
+      annotations: { archived: true }
+    }, signal);
+  }
+
+  request(server, method, body, signal, servicePath = '/exa.language_server_pb.LanguageServerService/', allowed = METHODS) {
+    if (!allowed.has(method)) return Promise.reject(new Error('不支持的统计接口'));
     return new Promise((resolve, reject) => {
       const data = JSON.stringify(body);
       const request = this.transport({ hostname: '127.0.0.1', port: server.port, method: 'POST',
-        path: '/exa.language_server_pb.LanguageServerService/' + method, signal,
+        path: servicePath + method, signal,
         headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1',
-          'x-codeium-csrf-token': server.csrf, 'Content-Length': Buffer.byteLength(data) }
+          'x-codeium-csrf-token': server.csrf, 'x-antigravity-csrf-token': server.csrf,
+          'Content-Length': Buffer.byteLength(data) }
       }, response => {
         let size = 0;
         const chunks = [];
@@ -514,4 +547,4 @@ class LanguageService {
   }
 }
 
-module.exports = { LanguageService, GUID, sessionCsrfToken };
+module.exports = { LanguageService, GUID, sessionCsrfToken, parseTimestampMs };

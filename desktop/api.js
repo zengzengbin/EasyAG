@@ -126,6 +126,12 @@ function createApi(app) {
         const data = await readBody(request);
         return json(response, app.tokenUsage.collect({ forceRescan: Boolean(data.force) }));
       }
+      if (method === 'POST' && route === '/api/auto-archive/run') {
+        const data = await readBody(request);
+        const result = await app.autoArchive.run({ days: data.days, manual: true });
+        if (result.ok) app.events.publish(app.status());
+        return json(response, result, result.ok ? 200 : 400);
+      }
       if (method === 'POST' && route === '/api/accounts/capture') {
         const data = await readBody(request);
         return json(response, await app.accounts.capture(data.email));

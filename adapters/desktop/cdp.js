@@ -261,10 +261,29 @@ class CdpHub {
     if (connection.script) await connection.command('Page.removeScriptToEvaluateOnNewDocument', { identifier: connection.script });
     connection.script = (await connection.command('Page.addScriptToEvaluateOnNewDocument', { source })).identifier;
     if (!this.running) throw new Error('CDP 已停止');
-    const result = await connection.command('Runtime.evaluate', { expression: source });
+    const result = await connection.command('Runtime.evaluate', { expression: source, returnByValue: true });
     if (result.exceptionDetails) throw new Error('AG 页面组件初始化失败');
+    this.sessionCsrf = sessionCsrfToken(result.result?.value) || this.sessionCsrf;
     this.status.injectCount++;
     this.status.lastInjectAt = Date.now();
+  }
+
+  async activeConversationIds() {
+    const ids = new Set();
+    if (!this.running) return ids;
+    for (const connection of this.sessions.values()) {
+      if (!connection.connected) continue;
+      try {
+        const res = await connection.command('Runtime.evaluate', {
+          expression: `({ cid: (${currentConversationId.toString()})(window, document, ${JSON.stringify(this.target)}), csrf: ((window.__APP_CONFIG__ && window.__APP_CONFIG__.csrfToken) || (window.localStorage && window.localStorage.getItem && window.localStorage.getItem('agy_session_csrf_token')) || '') })`,
+          returnByValue: true
+        });
+        this.sessionCsrf = sessionCsrfToken(res.result?.value?.csrf) || this.sessionCsrf;
+        const cid = res.result?.value?.cid;
+        if (typeof cid === 'string' && GUID.test(cid)) ids.add(cid.toLowerCase());
+      } catch { /* Ignore closed or transitioning renderer pages. */ }
+    }
+    return ids;
   }
 
   async attach(target) {

@@ -127,6 +127,8 @@ test('Settings validate values and lock port only while running', () => {
   assert.throws(() => normalizeSettings({ predictiveModel: 123 }));
   assert.throws(() => normalizeSettings({ predictiveReasoningEffort: 'turbo' }));
   assert.throws(() => normalizeSettings({ predictiveReasoningEffort: 123 }));
+  assert.throws(() => normalizeSettings({ autoArchiveDays: 5 }));
+  assert.throws(() => normalizeSettings({ autoArchiveDays: 'abc' }));
   const normalized = normalizeSettings({ port: 7897, enableI18n: false, enableContextMonitor: true });
   assert.deepEqual(normalized, {
     port: 7897,
@@ -134,6 +136,7 @@ test('Settings validate values and lock port only while running', () => {
     enableContextMonitor: true,
     enableProxy: true,
     enableLogCleanup: true,
+    autoArchiveDays: 0,
     enablePredictiveInput: false,
     predictiveBaseUrl: 'https://apihub.agnes-ai.com/v1',
     predictiveModel: 'agnes-3.0-flash',
@@ -142,9 +145,10 @@ test('Settings validate values and lock port only while running', () => {
     customHubPath: '',
     customIdePath: ''
   });
+  assert.equal(normalizeSettings({ autoArchiveDays: 14 }).autoArchiveDays, 14);
   assert.equal(normalizeSettings({ predictiveReasoningEffort: '' }).predictiveReasoningEffort, '');
   assert.equal(normalizeSettings({ predictiveReasoningEffort: 'NONE' }).predictiveReasoningEffort, 'none');
-  assert.doesNotThrow(() => assertLaunchSettingsMutable({ enablePredictiveInput: true, predictiveModel: 'custom-flash', predictiveReasoningEffort: 'minimal' }, normalized, 'running'));
+  assert.doesNotThrow(() => assertLaunchSettingsMutable({ enablePredictiveInput: true, predictiveModel: 'custom-flash', predictiveReasoningEffort: 'minimal', autoArchiveDays: 30 }, normalized, 'running'));
   assert.throws(() => normalizeSettings({ customHubPath: 123 }));
   assert.throws(() => normalizeSettings({ customIdePath: true }));
   assert.throws(() => assertLaunchSettingsMutable({ customHubPath: 'D:\\custom' }, normalized, 'running'));
