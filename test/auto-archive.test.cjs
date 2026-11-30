@@ -187,4 +187,20 @@ test('AutoArchive paginates, soft-archives only idle conversations past threshol
   assert.deepEqual(archivedCalls, [OLD_ELIGIBLE_1, OLD_ELIGIBLE_2]);
   assert.equal(service.status().autoArchiveLastCount, 2);
   assert.ok(logs.some(line => line.includes('已软归档 2 个超过 14 天未活跃的会话')));
+
+  // 4. scheduleAfterConnect runs strictly as a one-shot timer without recurring interval polling
+  let listCalls = 0;
+  const oneShot = new AutoArchive({
+    settings,
+    isRunning: () => true,
+    languageService: {
+      async listConversations() { listCalls++; return { conversations: [], nextPageToken: '' }; },
+      async archiveConversation() {}
+    }
+  });
+  oneShot.scheduleAfterConnect(20);
+  assert.equal('intervalTimer' in oneShot, false, 'No recurring background interval timer');
+  await new Promise(r => setTimeout(r, 90));
+  assert.equal(listCalls, 1, 'One-shot connect check fires exactly once');
+  oneShot.stop();
 });

@@ -11,7 +11,6 @@ const { AUTO_ARCHIVE_DAYS } = require('../core/settings');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_LIST_PAGES = 50;
 const MAX_ARCHIVES_PER_PASS = 500;
-const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 function evaluateArchivable(conv, cutoffMs, excludeIds = new Set()) {
   if (!conv || typeof conv.id !== 'string' || !GUID.test(conv.id)) {
@@ -43,8 +42,7 @@ class AutoArchive {
     events = null,
     isRunning = () => false,
     activeConversationIds = async () => new Set(),
-    now = () => Date.now(),
-    checkIntervalMs = DEFAULT_CHECK_INTERVAL_MS
+    now = () => Date.now()
   }) {
     this.settings = settings;
     this.client = languageService;
@@ -52,10 +50,8 @@ class AutoArchive {
     this.isRunning = isRunning;
     this.activeConversationIds = activeConversationIds;
     this.now = now;
-    this.checkIntervalMs = Math.max(60000, Number(checkIntervalMs) || DEFAULT_CHECK_INTERVAL_MS);
     this.pending = null;
     this.delayTimer = null;
-    this.intervalTimer = null;
     this.lastRunAt = 0;
     this.lastArchivedCount = 0;
     this.generation = 0;
@@ -68,11 +64,13 @@ class AutoArchive {
     };
   }
 
+  // One-shot check triggered on AG session connect, account switch, or period change.
+  // No recurring background polling interval.
   scheduleAfterConnect(delayMs = 3500) {
     clearTimeout(this.delayTimer);
+    this.delayTimer = null;
     const days = Number(this.settings?.get?.()?.autoArchiveDays || 0);
     if (!AUTO_ARCHIVE_DAYS.includes(days) || days <= 0) {
-      this.stopTimers();
       return;
     }
     const gen = this.generation;
@@ -82,19 +80,11 @@ class AutoArchive {
       void this.run({ manual: false });
     }, Math.max(0, Number(delayMs) || 0));
     this.delayTimer.unref?.();
-    if (!this.intervalTimer) {
-      this.intervalTimer = setInterval(() => {
-        void this.run({ manual: false });
-      }, this.checkIntervalMs);
-      this.intervalTimer.unref?.();
-    }
   }
 
   stopTimers() {
     clearTimeout(this.delayTimer);
     this.delayTimer = null;
-    clearInterval(this.intervalTimer);
-    this.intervalTimer = null;
   }
 
   stop() {

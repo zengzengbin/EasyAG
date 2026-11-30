@@ -54,7 +54,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let session;
   let lastStatus = '';
-  let prevCdpSockets = 0;
+  let autoArchiveCheckedThisSession = false;
   const cdp = new CdpHub({
     profile: desktop.profile,
     source: (binding, target) => rendererSource(dictionary, settings.get(), binding, target),
@@ -67,11 +67,10 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
         predictiveInput.markActive(id);
       }
     },
-    onStop: () => { prevCdpSockets = 0; contextMonitor.reset(); predictiveInput.reset(); autoArchive.stop(); },
+    onStop: () => { autoArchiveCheckedThisSession = false; contextMonitor.reset(); predictiveInput.reset(); autoArchive.stop(); },
     onStatus: status => {
-      const wasConnected = prevCdpSockets > 0;
-      prevCdpSockets = status.cdpSockets || 0;
-      if (!wasConnected && prevCdpSockets > 0 && !testMode && settings.get().autoArchiveDays > 0) {
+      if (!autoArchiveCheckedThisSession && (status.cdpSockets || 0) > 0 && !testMode && settings.get().autoArchiveDays > 0) {
+        autoArchiveCheckedThisSession = true;
         autoArchive.scheduleAfterConnect();
       }
       const key = JSON.stringify([status.cdpSockets, status.cdpTargets, status.cdpError]);
@@ -88,6 +87,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     activeConversationIds: () => cdp.activeConversationIds()
   });
   session = new Session({ settings, desktop, cdp, events, host, testMode, onStart: ({ target, pid }) => {
+    autoArchiveCheckedThisSession = false;
     contextMonitor.client.profile = target.profile;
     contextMonitor.client.target = target.id;
     contextMonitor.client.parentPid = pid;
@@ -95,6 +95,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     predictiveInput.reset();
     autoArchive.stop();
   }, onStop: () => {
+    autoArchiveCheckedThisSession = false;
     autoArchive.stop();
     if (!testMode && settings.get().enableLogCleanup) void logCleanup.run();
   } });
