@@ -32,7 +32,7 @@ async function main() {
   </style></head><body><div class="antigravity-agent-side-panel"><div class="composer" id="${ide ? 'antigravity.agentSidePanelInputBox' : 'composer'}"><div class="editor-wrap"><div id="editor" contenteditable="true" role="combobox" aria-expanded="false">Synthetic host; no real conversation.</div><p id="native-placeholder">输入任何内容</p></div>
   <div id="actions"><button data-testid="model-selector-trigger">Model selection</button><button id="send">Send</button></div></div></div>
   <script>window.calls=[];window.predState='ready';window.predTurn='1:m1';window.predText='运行测试并同步到交付目录';window.predDelay=0;
-  window.sample=(event)=>({conversationId:event.conversationId,state:'live',sampledAt:Date.now(),context:{usedTokens:110000,maxTokens:256000,usedFraction:110000/256000,compactionCount:1,model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'},speed:{tokensPerSecond:52,ttftSeconds:0.7,basis:'response',model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'}});
+  window.sample=(event)=>({conversationId:event.conversationId,state:'live',sampledAt:Date.now(),context:{usedTokens:110000,maxTokens:256000,usedFraction:110000/256000,compactionCount:1,model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'},speed:{tokensPerSecond:52,ttftSeconds:0.7,basis:'response',model:'Synthetic model',endpointModel:'gemini-3.8-flash-k'},cache:{hitRate:68105/70768,cacheReadTokens:68105,totalInputTokens:70768}});
   window.ideOwner={props:{cascadeId:'${id}'}};
   if (${ide}) document.querySelector('.antigravity-agent-side-panel').__k={__k:[{__e:document.getElementById('antigravity.agentSidePanelInputBox'),__:ideOwner}]};
   const bridge=event=>{calls.push(event);if(event.type==='context-metrics')queueMicrotask(()=>window.__easyagContext?.receive(event.requestId,sample(event)));if(event.type==='predictive-suggest'){const reply=()=>window.__easyagPredictive?.receive(event.requestId,{conversationId:event.conversationId,state:window.predState||'ready',turnKey:window.predTurn,suggestion:window.predText});if(window.predDelay>0)setTimeout(reply,window.predDelay);else queueMicrotask(reply);}};
@@ -77,7 +77,9 @@ async function main() {
     await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('trigger').click()");
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('details').matches(':popover-open')"), true);
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('compactions').textContent"), '1 次');
+    assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('cache').textContent"), '96.2% (68.1K / 70.8K)');
     assert.match(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('trigger').title"), /已压缩 1 次/);
+    assert.doesNotMatch(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('trigger').title"), /缓存/);
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('speed').textContent"), '52.0 tok/s');
     assert.equal(await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('endpoint').textContent"), 'gemini-3.8-flash-k');
     await evaluate("document.getElementById('easyag-context-monitor').shadowRoot.getElementById('close').click()");

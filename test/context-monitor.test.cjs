@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { once } = require('node:events');
-const { ContextMonitor, summarizeMetadata, resolveEndpointModel, resolveCompactionCount, seconds } = require('../features/context-monitor');
+const { ContextMonitor, summarizeMetadata, resolveEndpointModel, resolveCompactionCount, resolveCacheStats, seconds } = require('../features/context-monitor');
 const { LanguageService } = require('../adapters/desktop/language-service');
 const { serverFromDiscovery, parseNetstat, parsePs, parseLsof } = require('../adapters/desktop/language-service-discovery');
 const { CdpHub } = require('../adapters/desktop/cdp');
@@ -322,5 +322,34 @@ test('compaction count handles pre-compaction -1, proto3 omitted zero after firs
   assert.equal(resolveCompactionCount({ startStepIndex: 0 }), null);
   for (const invalid of [{ checkpointIndex: -2 }, { checkpointIndex: 100001 }, { checkpointIndex: 'bad' }, { startStepIndex: -1 }]) {
     assert.equal(resolveCompactionCount(invalid), null);
+  }
+});
+
+test('cache hit rate computes latest request ratio, handles proto3 omitted zero and deduplicates retries', () => {
+  const withUsage = (usage, extra = {}) => ({
+    chatModel: {
+      modelDisplayName: 'Gemini 4 Neon (High)',
+      usage,
+      chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 78143, maxContextTokens: 512000 } },
+      ...extra
+    }
+  });
+  // Cold start / cache miss: proto3 omits cacheReadTokens=0 while inputTokens > 0.
+  const cold = summarizeMetadata([withUsage({ messageId: 'm0', inputTokens: '16393' })]);
+  assert.deepEqual(cold.cache, { hitRate: 0, cacheReadTokens: 0, totalInputTokens: 16393 });
+  assert.equal(cold.speed, null, 'Cache stats do not require a valid streamingDuration');
+  // Warm Gemini / Claude request: mutually exclusive inputTokens + cacheReadTokens.
+  const first = withUsage({ messageId: 'm1', inputTokens: '2663', cacheReadTokens: '68105', outputTokens: '1104' }, { streamingDuration: '2s' });
+  const second = withUsage({ messageId: 'm2', input_tokens: 674, cache_read_tokens: 43997 });
+  const warm = summarizeMetadata([first, second, first]);
+  assert.equal(warm.cache.cacheReadTokens, 43997);
+  assert.equal(warm.cache.totalInputTokens, 44671);
+  assert.ok(Math.abs(warm.cache.hitRate - 43997 / 44671) < 1e-12);
+  assert.doesNotMatch(JSON.stringify(warm), /private text|tokenBreakdown|usage/);
+  // Full cache hit where proto3 omits inputTokens=0.
+  assert.deepEqual(resolveCacheStats({ cacheReadTokens: '10000' }), { hitRate: 1, cacheReadTokens: 10000, totalInputTokens: 10000 });
+  // Missing, zero-total or malformed values stay unknown.
+  for (const invalid of [null, {}, { outputTokens: '100' }, { inputTokens: '0', cacheReadTokens: '0' }, { inputTokens: '-1', cacheReadTokens: '10' }, { inputTokens: 'bad', cacheReadTokens: '10' }]) {
+    assert.equal(resolveCacheStats(invalid), null);
   }
 });

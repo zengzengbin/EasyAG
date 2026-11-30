@@ -66,9 +66,17 @@ function installContextWidget(win, doc, enabled, report, readConversationId) {
     positionCard();
   }
   const compact = value => value >= 1000 ? (value / 1000).toFixed(1).replace(/\.0$/, '') + 'K' : String(value);
+  const formatCacheHit = cache => {
+    if (!cache || typeof cache.hitRate !== 'number' || !Number.isFinite(cache.hitRate)
+      || !Number.isSafeInteger(cache.cacheReadTokens) || cache.cacheReadTokens < 0
+      || !Number.isSafeInteger(cache.totalInputTokens) || cache.totalInputTokens <= 0) return '—';
+    const pct = Math.max(0, Math.min(100, cache.hitRate * 100));
+    const pctText = (pct === 0 || pct === 100 ? String(pct) : pct.toFixed(1).replace(/\.0$/, '')) + '%';
+    return `${pctText} (${compact(cache.cacheReadTokens)} / ${compact(cache.totalInputTokens)})`;
+  };
   function render() {
     if (!shadow) return;
-    const context = data?.context, speed = data?.speed;
+    const context = data?.context, speed = data?.speed, cache = data?.cache;
     const percentage = typeof context?.usedFraction === 'number' ? Math.round(context.usedFraction * 100) : null;
     const compactions = Number.isSafeInteger(context?.compactionCount) && context.compactionCount >= 0 ? context.compactionCount : null;
     const compactionNote = compactions > 0 ? `已压缩 ${compactions} 次` : '';
@@ -88,6 +96,8 @@ function installContextWidget(win, doc, enabled, report, readConversationId) {
       ? `${compact(context.usedTokens)} / ${context.maxTokens === null ? '容量未知' : compact(context.maxTokens)} tokens` : '暂不可用';
     const compactionsNode = shadow.getElementById('compactions');
     if (compactionsNode) compactionsNode.textContent = compactions !== null ? `${compactions} 次` : '—';
+    const cacheNode = shadow.getElementById('cache');
+    if (cacheNode) cacheNode.textContent = formatCacheHit(cache);
     const domModel = typeof composer?.anchor?.textContent === 'string' ? composer.anchor.textContent.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
     const resolvedModel = context?.model || speed?.model || domModel || '—';
     shadow.getElementById('model').textContent = resolvedModel;
@@ -145,6 +155,10 @@ function installContextWidget(win, doc, enabled, report, readConversationId) {
         make("div", {},
           make("dt", {}, "压缩次数"),
           make("dd", {"id": "compactions"})
+        ),
+        make("div", {},
+          make("dt", {}, "缓存命中率"),
+          make("dd", {"id": "cache"})
         ),
         make("div", {},
           make("dt", {}, "采样模型"),

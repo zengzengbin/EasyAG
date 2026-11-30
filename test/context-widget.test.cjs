@@ -73,7 +73,8 @@ function fixture() {
 
 const result = (conversationId = id) => ({ conversationId, state: 'live', sampledAt: Date.now(),
   context: { usedTokens: 40000, maxTokens: 100000, usedFraction: .4, compactionCount: 0, model: 'Model <not html>', endpointModel: 'gemini-3.8-flash-k' },
-  speed: { tokensPerSecond: 50, ttftSeconds: .5, basis: 'response', shortSample: false, model: 'Model <not html>', endpointModel: 'gemini-3.8-flash-k' } });
+  speed: { tokensPerSecond: 50, ttftSeconds: .5, basis: 'response', shortSample: false, model: 'Model <not html>', endpointModel: 'gemini-3.8-flash-k' },
+  cache: { hitRate: 68105 / 70768, cacheReadTokens: 68105, totalInputTokens: 70768 } });
 
 test('widget has a compact context marker; speed appears only in closable details', () => {
   const f = fixture(); f.install();
@@ -85,7 +86,9 @@ test('widget has a compact context marker; speed appears only in closable detail
   assert.match(trigger.attrs['aria-label'], /40%/);
   assert.doesNotMatch(f.shadow.getElementById('context-value').textContent, /tok\/s|上下文|压缩/);
   assert.equal(f.shadow.getElementById('compactions').textContent, '0 次');
-  assert.doesNotMatch(trigger.title, /已压缩/);
+  assert.doesNotMatch(trigger.title, /已压缩|缓存/);
+  assert.doesNotMatch(trigger.attrs['aria-label'], /缓存/);
+  assert.equal(f.shadow.getElementById('cache').textContent, '96.2% (68.1K / 70.8K)');
   assert.equal(f.shadow.getElementById('speed').textContent, '50.0 tok/s');
   assert.equal(f.shadow.getElementById('model').textContent, 'Model <not html>', 'Model names stay text, not HTML');
   assert.equal(f.shadow.getElementById('endpoint').textContent, 'gemini-3.8-flash-k');
@@ -175,6 +178,29 @@ test('compaction count renders in details and hover tooltip when positive, keepi
   assert.equal(f.shadow.getElementById('context-value').textContent, '40');
   f.win.location.pathname = '/c/' + nextId; f.tick();
   assert.equal(f.shadow.getElementById('compactions').textContent, '—');
+  assert.equal(f.shadow.getElementById('cache').textContent, '—');
   assert.doesNotMatch(trigger.title, /已压缩/);
+  f.win.__easyagContext.dispose();
+});
+
+test('cache hit rate renders cold 0%, full 100% and missing fallback in details only', () => {
+  const f = fixture(); f.install();
+  const cold = result();
+  cold.cache = { hitRate: 0, cacheReadTokens: 0, totalInputTokens: 16393 };
+  f.win.__easyagContext.receive(f.sent[0].requestId, cold);
+  const trigger = f.shadow.getElementById('trigger');
+  assert.equal(f.shadow.getElementById('cache').textContent, '0% (0 / 16.4K)');
+  assert.doesNotMatch(trigger.title, /缓存/);
+  assert.doesNotMatch(trigger.attrs['aria-label'], /缓存/);
+  f.win.location.pathname = '/c/' + nextId; f.tick();
+  const full = result(nextId);
+  full.cache = { hitRate: 1, cacheReadTokens: 10000, totalInputTokens: 10000 };
+  f.win.__easyagContext.receive(f.sent.at(-1).requestId, full);
+  assert.equal(f.shadow.getElementById('cache').textContent, '100% (10K / 10K)');
+  f.win.location.pathname = '/c/' + id; f.tick();
+  const missing = result(id);
+  missing.cache = null;
+  f.win.__easyagContext.receive(f.sent.at(-1).requestId, missing);
+  assert.equal(f.shadow.getElementById('cache').textContent, '—');
   f.win.__easyagContext.dispose();
 });

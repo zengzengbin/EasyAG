@@ -32,6 +32,28 @@ function resolveCompactionCount(chatStart) {
   return startStep > 0 ? 1 : null;
 }
 
+// Host usage splits prompt input into non-cached inputTokens + cacheReadTokens
+// across both Gemini and Anthropic Vertex; proto3 omits zero fields, so a cold
+// request with inputTokens > 0 and no cacheReadTokens is an explicit 0% hit.
+function resolveCacheStats(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const rawInput = usage.inputTokens ?? usage.input_tokens;
+  const rawCacheRead = usage.cacheReadTokens ?? usage.cache_read_tokens;
+  const hasInput = rawInput !== undefined && rawInput !== null;
+  const hasCacheRead = rawCacheRead !== undefined && rawCacheRead !== null;
+  if (!hasInput && !hasCacheRead) return null;
+  const inputTokens = hasInput ? tokenCount(rawInput) : 0;
+  const cacheReadTokens = hasCacheRead ? tokenCount(rawCacheRead) : 0;
+  if (inputTokens === null || cacheReadTokens === null) return null;
+  const totalInputTokens = inputTokens + cacheReadTokens;
+  if (!Number.isSafeInteger(totalInputTokens) || totalInputTokens <= 0) return null;
+  return {
+    hitRate: cacheReadTokens / totalInputTokens,
+    cacheReadTokens,
+    totalInputTokens
+  };
+}
+
 function seconds(value) {
   if (typeof value === 'string' && /^\d+(?:\.\d+)?s$/.test(value)) value = Number(value.slice(0, -1));
   if (value && typeof value === 'object') {
@@ -124,12 +146,15 @@ function summarizeMetadata(generators, modelMap) {
   const context = used === null ? null : { usedTokens: used, maxTokens: max, usedFraction: max ? used / max : null, compactionCount, model, endpointModel };
   const seen = new Set();
   let speed = null;
+  let cache = null;
   for (const [index, item] of generators.entries()) {
     const chat = item?.chatModel, usage = chat?.usage;
     if (!usage) continue;
     const id = usage.messageId || item.executionId || index;
     if (seen.has(id)) continue;
     seen.add(id);
+    const nextCache = resolveCacheStats(usage);
+    if (nextCache) cache = nextCache;
     const visible = tokenCount(usage.responseOutputTokens), output = tokenCount(usage.outputTokens), thinking = tokenCount(usage.thinkingOutputTokens);
     const tokens = visible ?? (output !== null && thinking !== null ? Math.max(0, output - thinking) : output);
     const duration = seconds(chat.streamingDuration);
@@ -140,7 +165,7 @@ function summarizeMetadata(generators, modelMap) {
       endpointModel: resolveEndpointModel(item) };
     if (!Number.isFinite(speed.tokensPerSecond)) speed = null;
   }
-  return { context, speed };
+  return { context, speed, cache };
 }
 
 function accountScope(status) {
@@ -193,7 +218,7 @@ class ContextMonitor {
     } catch {
       // No raw backend error, command line, credentials or message text crosses the bridge.
       this.windows.delete(id);
-      return { conversationId: id, state: 'unavailable', context: null, speed: null };
+      return { conversationId: id, state: 'unavailable', context: null, speed: null, cache: null };
     }
   }
 
@@ -205,4 +230,4 @@ class ContextMonitor {
   }
 }
 
-module.exports = { ContextMonitor, summarizeMetadata, resolveEndpointModel, resolveCompactionCount, tokenCount, seconds };
+module.exports = { ContextMonitor, summarizeMetadata, resolveEndpointModel, resolveCompactionCount, resolveCacheStats, tokenCount, seconds };
