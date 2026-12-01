@@ -11,7 +11,14 @@ const {
   normalizeModels,
   buildQuotaView,
   finiteFraction,
-  timestampIso
+  timestampIso,
+  buildHubUserAgent,
+  detectLocalHubFingerprint,
+  resolveHubFingerprint,
+  extractClFromBinary,
+  HUB_USER_AGENT,
+  BASELINE_HUB_VERSION,
+  BASELINE_HUB_CL
 } = require('../features/quota-remote');
 
 function tmpDir(t) {
@@ -344,4 +351,96 @@ test('proxyPort is forwarded to the transport layer', async t => {
   const quota = new QuotaRemote({ accounts, dataDir, events: null, post, proxyPort: () => 7899 });
   await quota.refresh();
   assert.deepEqual(seen, [7899, 7899, 7899, 7899]);
+});
+
+// 构造最小合法 Electron ASAR 归档（16B Pickle 头 + JSON TOC + 文件内容）供单测只读解析。
+function writeFakeAsar(asarPath, pkgObj) {
+  const pkgBytes = Buffer.from(JSON.stringify(pkgObj), 'utf8');
+  const tocJson = Buffer.from(JSON.stringify({
+    files: { 'package.json': { size: pkgBytes.length, offset: '0' } }
+  }), 'utf8');
+  const alignedJsonLen = Math.ceil(tocJson.length / 4) * 4;
+  const headerStringSize = 4 + alignedJsonLen;
+  const headerSize = 4 + headerStringSize;
+  const preamble = Buffer.alloc(16);
+  preamble.writeUInt32LE(4, 0);
+  preamble.writeUInt32LE(headerSize, 4);
+  preamble.writeUInt32LE(headerStringSize, 8);
+  preamble.writeUInt32LE(tocJson.length, 12);
+  const pad = Buffer.alloc(alignedJsonLen - tocJson.length);
+  fs.mkdirSync(path.dirname(asarPath), { recursive: true });
+  fs.writeFileSync(asarPath, Buffer.concat([preamble, tocJson, pad, pkgBytes]));
+}
+
+test('extractClFromBinary reads Piper changelist across 4MB chunk boundary and rejects invalid lengths', t => {
+  const dir = tmpDir(t);
+  const crossBoundary = path.join(dir, 'ls-cross.bin');
+  const chunkSize = 4 * 1024 * 1024;
+  const prefixLen = chunkSize - 'changelist 1031'.length;
+  const fd = fs.openSync(crossBoundary, 'w');
+  try {
+    fs.writeSync(fd, Buffer.from('changelist 1099887766 with baseline 1099000000\0', 'ascii'), 0, undefined, prefixLen);
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.equal(extractClFromBinary(crossBoundary), '1099887766');
+
+  const tooLong = path.join(dir, 'ls-bad.bin');
+  fs.writeFileSync(tooLong, Buffer.from('xx changelist 123456789012345 yy changelist 1234567 zz', 'ascii'));
+  assert.equal(extractClFromBinary(tooLong), null);
+});
+
+test('resolveHubFingerprint pairs local ASAR version + LS CL, never mixes partial/IDE versions, and refreshes on upgrade', async t => {
+  const appDir = tmpDir(t);
+  const asarPath = path.join(appDir, 'resources', 'app.asar');
+  const lsPath = path.join(appDir, 'resources', 'bin', 'language_server.exe');
+  fs.mkdirSync(path.dirname(lsPath), { recursive: true });
+
+  // 1) 缺少任何一边时整对回退基线，严禁半边混拼
+  writeFakeAsar(asarPath, { name: 'antigravity', version: '2.40.1' });
+  assert.equal(detectLocalHubFingerprint(appDir), null);
+  assert.deepEqual(resolveHubFingerprint(appDir), {
+    version: BASELINE_HUB_VERSION,
+    cl: BASELINE_HUB_CL,
+    userAgent: HUB_USER_AGENT,
+    source: 'baseline'
+  });
+
+  // 2) IDE 4.x 版本线被拦截，回退基线
+  fs.writeFileSync(lsPath, Buffer.from('meta changelist 1044556677 with baseline 1044000000', 'ascii'));
+  writeFakeAsar(asarPath, { name: 'antigravity-ide', version: '4.3.0' });
+  assert.equal(detectLocalHubFingerprint(appDir), null);
+  writeFakeAsar(asarPath, { name: 'antigravity', version: '4.3.0' });
+  assert.equal(detectLocalHubFingerprint(appDir), null);
+
+  // 3) 同源 2.x Hub 版本 + CL 成对提取成功，且统一透传到全部额度请求
+  writeFakeAsar(asarPath, { name: 'antigravity', version: '2.40.1' });
+  const local = resolveHubFingerprint(appDir);
+  assert.equal(local.source, 'local');
+  assert.equal(local.userAgent, buildHubUserAgent('2.40.1', '1044556677'));
+
+  const dataDir = tmpDir(t);
+  const accounts = fakeAccounts({ tokens: { 'a@x.com': 'RT' }, accounts: [{ id: 'a@x.com', email: 'a@x.com' }] });
+  const seenUAs = [];
+  const post = async (url, body, opts = {}) => {
+    seenUAs.push({ url, headerUA: opts.headers?.['User-Agent'] || null, optUA: opts.userAgent || null });
+    if (url.includes('/token')) return { status: 200, data: { access_token: 'AT' } };
+    if (url.includes('loadCodeAssist')) return { status: 200, data: { cloudaicompanionProject: 'p' } };
+    if (url.includes('retrieveUserQuotaSummary')) return { status: 200, data: SUMMARY };
+    return { status: 200, data: MODELS };
+  };
+  const quota = new QuotaRemote({ accounts, dataDir, events: null, post, hubAppDir: () => appDir, minIntervalMs: 0 });
+  await quota.refresh();
+  const expectedUA = buildHubUserAgent('2.40.1', '1044556677');
+  assert.equal(seenUAs.length, 4);
+  assert.ok(seenUAs.every(item => item.optUA === expectedUA));
+  assert.ok(seenUAs.filter(item => !item.url.includes('/token')).every(item => item.headerUA === expectedUA));
+
+  // 4) 客户端原地升级后，文件签名变化自动失效缓存并切换至新同源指纹
+  seenUAs.length = 0;
+  writeFakeAsar(asarPath, { name: 'antigravity', version: '2.41.0' });
+  fs.writeFileSync(lsPath, Buffer.from('updated build changelist 1055667788 with baseline 1055000000', 'ascii'));
+  const upgradedUA = buildHubUserAgent('2.41.0', '1055667788');
+  await quota.refresh();
+  assert.ok(seenUAs.filter(item => !item.url.includes('/token')).every(item => item.headerUA === upgradedUA));
 });

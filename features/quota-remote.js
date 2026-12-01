@@ -3,6 +3,7 @@
 // 本模块仅在用户点击「刷新额度」时，用各账号档案中的 refresh_token 向
 // oauth2.googleapis.com 换新 access_token，再调 cloudcode-pa 内部接口读取额度。
 // 安全边界不变：token 只在本进程内存中使用，不出后端、不进日志、不进 API 响应。
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const tls = require('node:tls');
@@ -29,12 +30,179 @@ const FETCH_MODELS_URLS = [
   'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels',
   'https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels'
 ];
-// Google 按客户端身份（User-Agent）下发不同的额度组：
-// - retrieveUserQuotaSummary 需要 hub 身份（AntigravityManager 注释：Google gates
-//   model-specific groups on hub version，verified pair = hub/2.17.0 cl=986210228）
-// - fetchAvailableModels / loadCodeAssist 用普通 cli 身份即可
-const USER_AGENT = 'antigravity/cli/1.104.0 windows/amd64';
-const HUB_USER_AGENT = 'antigravity/hub/2.17.0 (aidev_client; os_type=windows; arch=amd64; cl=986210228)';
+// Google 按客户端身份（User-Agent）校验同源签名并下发模型额度组：
+// 1. 优先从本机已安装的 Antigravity 桌面版（resources/app.asar + language_server.exe）
+//    成对提取同源 (version, cl)，使手动查额度与日常对话出站指纹保持一致；
+// 2. 任一字段缺失或遇到 IDE 4.x 版本线时，严禁新旧混拼，整对回退至实机校准基线。
+const BASELINE_HUB_VERSION = '2.36.0';
+const BASELINE_HUB_CL = '1031268331';
+function buildHubUserAgent(version = BASELINE_HUB_VERSION, cl = BASELINE_HUB_CL) {
+  return `antigravity/hub/${version} (aidev_client; os_type=windows; arch=amd64; cl=${cl})`;
+}
+const HUB_USER_AGENT = buildHubUserAgent();
+const LS_RELATIVE_PATHS = [
+  path.join('resources', 'bin', 'language_server.exe'),
+  path.join('resources', 'bin', 'language_server_windows_x64.exe'),
+  path.join('resources', 'bin', 'language_server'),
+  path.join('bin', 'language_server.exe'),
+  path.join('bin', 'language_server')
+];
+
+function isValidHubVersion(version) {
+  return typeof version === 'string' && /^2\.\d+\.\d+$/.test(version.trim());
+}
+
+function parseHubPackageVersion(raw) {
+  const pkg = JSON.parse(raw);
+  if (!pkg || typeof pkg !== 'object' || /ide/i.test(String(pkg.name || ''))) return null;
+  const version = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+  return isValidHubVersion(version) ? version : null;
+}
+
+// 直接从 Electron app.asar 头部索引读取 package.json（<1ms，免拉起外部进程，且拿到精确三段版本号）。
+function readLocalHubVersion(appDir) {
+  if (!appDir || typeof appDir !== 'string') return null;
+  const asarPath = path.join(appDir, 'resources', 'app.asar');
+  if (fs.existsSync(asarPath)) {
+    let fd = null;
+    try {
+      const stat = fs.statSync(asarPath);
+      fd = fs.openSync(asarPath, 'r');
+      const preamble = Buffer.alloc(16);
+      if (fs.readSync(fd, preamble, 0, 16, 0) !== 16) return null;
+      const headerSize = preamble.readUInt32LE(4);
+      const jsonSize = preamble.readUInt32LE(12);
+      if (!jsonSize || jsonSize > 16 * 1024 * 1024 || 8 + headerSize > stat.size) return null;
+      const tocBuf = Buffer.alloc(jsonSize);
+      if (fs.readSync(fd, tocBuf, 0, jsonSize, 16) !== jsonSize) return null;
+      const entry = JSON.parse(tocBuf.toString('utf8').replace(/\0+$/, ''))?.files?.['package.json'];
+      if (!entry || typeof entry !== 'object') return null;
+      if (entry.unpacked) {
+        const unpacked = path.join(appDir, 'resources', 'app.asar.unpacked', 'package.json');
+        return parseHubPackageVersion(fs.readFileSync(unpacked, 'utf8'));
+      }
+      const size = Number(entry.size);
+      const offset = Number(entry.offset);
+      const dataStart = 8 + headerSize + offset;
+      if (!Number.isSafeInteger(size) || size <= 0 || size > 256 * 1024) return null;
+      if (!Number.isSafeInteger(dataStart) || dataStart < 16 || dataStart + size > stat.size) return null;
+      const pkgBuf = Buffer.alloc(size);
+      if (fs.readSync(fd, pkgBuf, 0, size, dataStart) !== size) return null;
+      return parseHubPackageVersion(pkgBuf.toString('utf8'));
+    } catch {
+      return null;
+    } finally {
+      if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    }
+  }
+  try {
+    return parseHubPackageVersion(fs.readFileSync(path.join(appDir, 'resources', 'app', 'package.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function findLanguageServerPath(appDir) {
+  if (!appDir || typeof appDir !== 'string') return null;
+  for (const rel of LS_RELATIVE_PATHS) {
+    const candidate = path.join(appDir, rel);
+    try {
+      if (fs.statSync(candidate).isFile()) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+// 以 4MB 分块流式扫描 language_server 二进制中的 Blaze/Piper 构建标识 "changelist <CL>"。
+function extractClFromBinary(filePath) {
+  if (!filePath || typeof filePath !== 'string') return null;
+  const CHUNK_BYTES = 4 * 1024 * 1024;
+  const OVERLAP_BYTES = 128;
+  const needle = Buffer.from('changelist ', 'ascii');
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
+    let carry = Buffer.alloc(0);
+    let position = 0;
+    while (true) {
+      const bytesRead = fs.readSync(fd, chunk, 0, CHUNK_BYTES, position);
+      if (bytesRead <= 0) break;
+      position += bytesRead;
+      const slice = chunk.subarray(0, bytesRead);
+      const windowBuf = carry.length ? Buffer.concat([carry, slice]) : slice;
+      let searchFrom = 0;
+      while (searchFrom <= windowBuf.length - needle.length) {
+        const idx = windowBuf.indexOf(needle, searchFrom);
+        if (idx === -1) break;
+        const digitsStart = idx + needle.length;
+        if (digitsStart + 13 > windowBuf.length && bytesRead === CHUNK_BYTES) break;
+        let end = digitsStart;
+        while (end < windowBuf.length && end - digitsStart < 13) {
+          const byte = windowBuf[end];
+          if (byte >= 0x30 && byte <= 0x39) end++;
+          else break;
+        }
+        const len = end - digitsStart;
+        const nextByte = end < windowBuf.length ? windowBuf[end] : 0x20;
+        const nextIsDigit = nextByte >= 0x30 && nextByte <= 0x39;
+        if (len >= 8 && len <= 12 && !nextIsDigit) {
+          return windowBuf.subarray(digitsStart, end).toString('ascii');
+        }
+        searchFrom = digitsStart;
+      }
+      if (bytesRead < CHUNK_BYTES) break;
+      carry = Buffer.from(windowBuf.subarray(Math.max(0, windowBuf.length - OVERLAP_BYTES)));
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+  }
+}
+
+function detectLocalHubFingerprint(appDir) {
+  const version = readLocalHubVersion(appDir);
+  if (!version) return null;
+  const lsPath = findLanguageServerPath(appDir);
+  if (!lsPath) return null;
+  const cl = extractClFromBinary(lsPath);
+  if (!cl) return null;
+  return { version, cl, userAgent: buildHubUserAgent(version, cl), source: 'local' };
+}
+
+function resolveHubFingerprint(appDir) {
+  return detectLocalHubFingerprint(appDir) || {
+    version: BASELINE_HUB_VERSION,
+    cl: BASELINE_HUB_CL,
+    userAgent: HUB_USER_AGENT,
+    source: 'baseline'
+  };
+}
+
+function statPart(filePath) {
+  if (!filePath) return 'missing';
+  try {
+    const stat = fs.statSync(filePath);
+    return `${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+function hubFilesSignature(appDir) {
+  if (!appDir || typeof appDir !== 'string') return 'none';
+  const asar = path.join(appDir, 'resources', 'app.asar');
+  const pkg = fs.existsSync(asar) ? asar : path.join(appDir, 'resources', 'app', 'package.json');
+  const ls = findLanguageServerPath(appDir);
+  return `${appDir}|${statPart(pkg)}|${ls || 'missing'}:${statPart(ls)}`;
+}
+
+function resolveRequestUserAgent(opts = {}) {
+  const candidate = opts.hubUserAgent || opts.userAgent;
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : HUB_USER_AGENT;
+}
 const REQUEST_TIMEOUT_MS = 15000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const CACHE_VERSION = 1;
@@ -58,13 +226,13 @@ function readStreamBounded(stream, maxBytes = MAX_BODY_BYTES) {
 }
 
 // 直连 POST；enableProxy 时改走本地代理 CONNECT 隧道（TLS 端到端，代理看不到内容）。
-function postJson(targetUrl, body, { headers = {}, timeoutMs = REQUEST_TIMEOUT_MS, proxyPort = null } = {}) {
+function postJson(targetUrl, body, { headers = {}, timeoutMs = REQUEST_TIMEOUT_MS, proxyPort = null, userAgent, hubUserAgent } = {}) {
   const parsed = new URL(targetUrl);
   const payload = typeof body === 'string' ? body : JSON.stringify(body ?? {});
   const requestHeaders = {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(payload),
-    'User-Agent': USER_AGENT,
+    'User-Agent': resolveRequestUserAgent({ userAgent, hubUserAgent }),
     ...headers
   };
   return new Promise((resolve, reject) => {
@@ -158,8 +326,11 @@ async function refreshAccessToken(refreshToken, opts = {}) {
   throw quotaError(`凭证刷新失败 (HTTP ${result.status ?? '网络错误'})`, 'REFRESH_FAILED');
 }
 
-function authHeaders(accessToken) {
-  return { Authorization: `Bearer ${accessToken}` };
+function authHeaders(accessToken, opts = {}) {
+  return {
+    Authorization: `Bearer ${accessToken}`,
+    'User-Agent': resolveRequestUserAgent(opts)
+  };
 }
 
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
@@ -191,7 +362,7 @@ async function fetchProjectId(accessToken, opts = {}) {
     LOAD_CODE_ASSIST_URLS,
     { metadata: { ideType: 'ANTIGRAVITY' } },
     opts,
-    authHeaders(accessToken)
+    authHeaders(accessToken, opts)
   );
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status === 403) throw quotaError('额度接口拒绝访问 (403)', 'FORBIDDEN');
@@ -202,8 +373,7 @@ async function fetchProjectId(accessToken, opts = {}) {
 
 async function fetchQuotaSummary(accessToken, project, opts = {}) {
   const body = project ? { project } : {};
-  const headers = { ...authHeaders(accessToken), 'User-Agent': opts.hubUserAgent || HUB_USER_AGENT };
-  const result = await postWithFallback(QUOTA_SUMMARY_URLS, body, opts, headers);
+  const result = await postWithFallback(QUOTA_SUMMARY_URLS, body, opts, authHeaders(accessToken, opts));
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status === 403) {
     // 个别账号绑定到已被拒的 project consumer：去掉 project 重试一次。
@@ -309,7 +479,7 @@ function normalizeQuotaSummary(raw) {
 // fetchAvailableModels returns per-model quotaInfo (where Gemini quota lives;
 // retrieveUserQuotaSummary groups mostly cover Claude/GPT windowed buckets).
 async function fetchAvailableModels(accessToken, opts = {}) {
-  const result = await postWithFallback(FETCH_MODELS_URLS, {}, opts, authHeaders(accessToken));
+  const result = await postWithFallback(FETCH_MODELS_URLS, {}, opts, authHeaders(accessToken, opts));
   if (result.status === 401) throw quotaError('访问令牌被拒绝', 'UNAUTHORIZED');
   if (result.status !== 200) return null; // 非致命：models 只是额度补充视图
   return result.data;
@@ -441,11 +611,25 @@ function buildQuotaView({ groups = [], models = [] } = {}) {
 }
 
 class QuotaRemote {
-  constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null, minIntervalMs = MIN_REFRESH_INTERVAL_MS }) {
-    Object.assign(this, { accounts, dataDir, events, now, post, proxyPort, minIntervalMs });
+  constructor({ accounts, dataDir, events, now = () => Date.now(), post = postJson, proxyPort = () => null, hubAppDir = () => null, hubUserAgent = null, minIntervalMs = MIN_REFRESH_INTERVAL_MS }) {
+    Object.assign(this, { accounts, dataDir, events, now, post, proxyPort, hubAppDir, hubUserAgent, minIntervalMs });
     this.pending = null;
     this.lastRefreshAt = 0;
     this._tokenCache = new Map(); // accountId → { accessToken, expiresAt }
+    this._hubFpCache = null;      // { sig, value: { version, cl, userAgent, source } }
+  }
+
+  currentHubFingerprint() {
+    if (typeof this.hubUserAgent === 'string' && this.hubUserAgent.trim()) {
+      return { version: null, cl: null, userAgent: this.hubUserAgent.trim(), source: 'custom' };
+    }
+    const rawDir = typeof this.hubAppDir === 'function' ? this.hubAppDir() : this.hubAppDir;
+    const appDir = typeof rawDir === 'string' && rawDir.trim() ? rawDir.trim() : null;
+    const sig = hubFilesSignature(appDir);
+    if (this._hubFpCache && this._hubFpCache.sig === sig) return this._hubFpCache.value;
+    const value = resolveHubFingerprint(appDir);
+    this._hubFpCache = { sig, value };
+    return value;
   }
 
   file() { return path.join(this.dataDir, CACHE_FILE); }
@@ -525,12 +709,13 @@ class QuotaRemote {
     const state = await this.accounts.list();
     const results = [];
     const document = this.readCache();
+    const { userAgent } = this.currentHubFingerprint();
     for (const account of state.accounts || []) {
       const email = normalizeEmail(account.email);
       if (!email) continue;
       if (results.length) await delay(600); // 账号间节流，缓解代理并发握手重置
       try {
-        const snapshot = await this.fetchFor(account.id, email, 0);
+        const snapshot = await this.fetchFor(account.id, email, 0, userAgent);
         snapshot.sampledAt = new Date(this.now()).toISOString();
         delete snapshot.error;
         // 结构诊断（字段名+窗口+fraction，无正文/token），一次性排障用。
@@ -572,11 +757,12 @@ class QuotaRemote {
     return accessToken;
   }
 
-  async fetchFor(accountId, email, attempt) {
+  async fetchFor(accountId, email, attempt, resolvedUserAgent) {
     // tokenFor 对当前激活账号优先读内存里的 live 凭证（最新），其余读 DPAPI 档案。
     const { refreshToken } = await this.accounts.tokenFor(accountId);
     if (!refreshToken) throw quotaError('账号档案中无可用登录凭证，请重新保存该账号', 'NO_TOKEN');
-    const opts = { proxyPort: this.proxyPort() || null, post: this.post };
+    const userAgent = resolvedUserAgent || this.currentHubFingerprint().userAgent;
+    const opts = { proxyPort: this.proxyPort() || null, post: this.post, userAgent };
     const accessToken = await this._accessToken(accountId, refreshToken, opts, attempt > 0);
     // models 不依赖 project：与 loadCodeAssist 并行发出，每账号省一跳往返。
     const modelsPromise = fetchAvailableModels(accessToken, opts).catch(error => ({ __error: error }));
@@ -608,9 +794,9 @@ class QuotaRemote {
     return { description: summary?.description || '', groups: summary?.groups || [], models, diag };
   }
 
-  _retryUnauthorized(accountId, email, attempt) {
+  _retryUnauthorized(accountId, email, attempt, resolvedUserAgent) {
     this._tokenCache.delete(accountId);
-    return this.fetchFor(accountId, email, attempt + 1);
+    return this.fetchFor(accountId, email, attempt + 1, resolvedUserAgent);
   }
 }
 
@@ -628,5 +814,12 @@ module.exports = {
   normalizeGroup,
   finiteFraction,
   timestampIso,
+  buildHubUserAgent,
+  detectLocalHubFingerprint,
+  resolveHubFingerprint,
+  extractClFromBinary,
+  HUB_USER_AGENT,
+  BASELINE_HUB_VERSION,
+  BASELINE_HUB_CL,
   OAUTH_CLIENT_ID
 };

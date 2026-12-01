@@ -39,10 +39,16 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     proxyPort: () => settings.get().enableProxy ? settings.get().port : null
   });
   const accounts = new Accounts({ dataDir, events });
-  // 额度直连 Google（用户手动触发）：开启免 TUN 代理时经本地代理端口走 CONNECT 隧道。
+  // 额度直连 Google（用户手动触发）：开启免 TUN 代理时经本地代理端口走 CONNECT 隧道；
+  // 出站 User-Agent 优先从本机已安装的 Antigravity 桌面版动态提取同源 (version, cl)。
   const quotaRemote = new QuotaRemote({
     accounts, dataDir, events,
-    proxyPort: () => settings.get().enableProxy ? settings.get().port : null
+    proxyPort: () => settings.get().enableProxy ? settings.get().port : null,
+    hubAppDir: testMode ? () => null : () => {
+      if (session?.activeTarget?.id === 'hub' && session.activeTarget.appDir) return session.activeTarget.appDir;
+      const target = desktop.locate('hub', settings.get());
+      return target?.exists ? target.appDir : null;
+    }
   });
   const tokenUsage = new TokenUsage({
     dataDir,
