@@ -20,7 +20,9 @@ export const api = {
   status: () => request('/api/status'),
   logs: () => request('/api/logs?limit=200'),
   configure: body => request('/api/config', { body }),
-  browseExe: target => request('/api/browse-exe', { body: { target } }),
+  // 系统文件窗口由用户决定何时关闭，不能套用普通请求的 20 秒超时。
+  browseExe: target => request('/api/browse-exe', { body: { target }, timeoutMs: 600000 }),
+  browseAccountFile: body => request('/api/accounts/browse', { body, timeoutMs: 600000 }),
   setTargetPath: ({ target, path }) => request('/api/set-target-path', { body: { target, path } }),
   launch: () => request('/api/launch', { method: 'POST' }),
   cleanAndLaunch: () => request('/api/clean-and-launch', { method: 'POST', timeoutMs: 60000 }),

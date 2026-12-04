@@ -151,6 +151,10 @@ function createApi(app) {
         if (result.ok) app.quotaRemote.forget(result.email);
         return json(response, result);
       }
+      if (method === 'POST' && route === '/api/accounts/browse') {
+        const data = await readBody(request);
+        return json(response, { ok: true, path: await app.host.browseAccountFile({ mode: data.mode, email: data.email }) });
+      }
       if (method === 'POST' && route === '/api/accounts/import') {
         const data = await readBody(request);
         return json(response, await app.accounts.importFrom(data.path));

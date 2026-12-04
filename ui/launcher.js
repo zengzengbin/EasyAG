@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { openDialog, confirmDialog, openMenu, closeMenu, toast, setupDialogs } from './dialog.js';
 
 const element = id => document.getElementById(id);
 const consoleBox = element('consoleBox');
@@ -146,7 +147,18 @@ function appendLog(category, message, cls = '', at) {
   if (summaryEl && message) summaryEl.textContent = `· ${message}`;
 }
 
-function report(error) { appendLog('SYSTEM', error.message || String(error), 'tag-alert'); }
+// 已有弹窗说明的错误传 silent，避免弹窗和提示重复。
+function report(error, { silent = false } = {}) {
+  const message = error.message || String(error);
+  appendLog('SYSTEM', message, 'tag-alert');
+  if (silent !== true) toast(message, 'error');
+}
+
+// 操作结果：写日志，同时给一条会自动消失的提示。
+function notify(message, kind = 'ok') {
+  appendLog('SYSTEM', message, kind === 'warn' ? 'tag-warn' : 'tag-proxy');
+  toast(message, kind);
+}
 
 function updateProxyUi(enabled) {
   const row = element('proxyPortRow');
@@ -426,7 +438,7 @@ async function launch() {
   if (!currentObj.exists) {
     pathModalDismissed = false;
     showPathModal(true);
-    report(new Error(`未找到 ${activeTargetName}，请先指定 .exe 路径完成配置`));
+    report(new Error(`未找到 ${activeTargetName}，请先指定 .exe 路径完成配置`), { silent: true });
     return;
   }
   launchPending = true;
@@ -438,7 +450,7 @@ async function launch() {
     renderPhase('running');
   } catch (error) {
     renderPhase('error');
-    report(error);
+    report(error, { silent: ['PROCESS_CONFLICT', 'PROXY_UNREACHABLE', 'TARGET_NOT_FOUND'].includes(error.code) });
     if (error.code === 'PROCESS_CONFLICT') showProcessModal();
     else if (error.code === 'PROXY_UNREACHABLE') showProxyModal(error.message);
     else if (error.code === 'TARGET_NOT_FOUND') {
@@ -523,7 +535,7 @@ function toggleTheme() {
 async function copyLogs() {
   try {
     await navigator.clipboard.writeText(consoleBox.innerText);
-    appendLog('SYSTEM', '日志已复制', 'tag-proxy');
+    notify('日志已复制');
   } catch {
     const range = document.createRange();
     range.selectNodeContents(consoleBox);
@@ -570,7 +582,7 @@ async function saveCustomPath() {
       if (res.status) renderStatus(res.status);
     }
   } catch (err) {
-    report(err);
+    report(err, { silent: true });
     showModalError(err.message || '指定的文件路径不存在');
   }
 }
@@ -629,18 +641,197 @@ function ageText(iso) {
   return `${Math.floor(hours / 24)} 天前`;
 }
 
+// 一律用中文短词写剩余时间，重置点已过说明快照过期，需要手动刷新。
+function resetText(resetAt) {
+  const time = Date.parse(resetAt);
+  if (!Number.isFinite(time)) return '';
+  const minutes = Math.ceil((time - Date.now()) / 60000);
+  if (minutes <= 0) return '已重置，待刷新';
+  if (minutes < 60) return `${minutes} 分钟后重置`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时 ${minutes % 60} 分后重置`;
+  return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时后重置`;
+}
+
+function quotaFraction(win) {
+  const value = win?.remainingFraction;
+  return typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : null;
+}
+
+function quotaLevel(fraction) {
+  if (fraction === null) return 'quota-none';
+  return fraction <= 0.2 ? 'quota-low' : fraction <= 0.5 ? 'quota-mid' : 'quota-ok';
+}
+
+function quotaPercent(fraction) {
+  return fraction === null ? '—' : `${Math.round(fraction * 100)}%`;
+}
+
+function node(tag, className, text) {
+  const item = document.createElement(tag);
+  if (className) item.className = className;
+  if (text !== undefined) item.textContent = text;
+  return item;
+}
+
+const QUOTA_WINDOWS = [['fiveHour', '5 小时'], ['weekly', '每周']];
+
+function quotaWindowTitle(entry) {
+  return QUOTA_WINDOWS.map(([key, label]) => {
+    const win = entry[key];
+    const reset = win?.resetAt ? `（${new Date(win.resetAt).toLocaleString()} 重置）` : '';
+    return `${entry.familyLabel} ${label}剩余 ${quotaPercent(quotaFraction(win))}${reset}`;
+  }).join('\n');
+}
+
+// 没有可画的额度时给一句话；返回 null 表示有额度数据。
+function quotaNotice(quota) {
+  if (!quota) return { text: '还没查过额度', title: '点下方“刷新额度”查询' };
+  if (quota.error) return { text: '额度获取失败', title: `${quota.error}（${ageText(quota.sampledAt)}尝试）`, error: true };
+  if (!quota.view?.length) return { text: '额度未知', title: `${ageText(quota.sampledAt)}查询过，但接口没有返回可用额度` };
+  return null;
+}
+
+function buildQuotaNotice(notice) {
+  const item = node('span', 'account-quota ' + (notice.error ? 'quota-error' : 'quota-none'), notice.text);
+  item.title = notice.title;
+  return item;
+}
+
+// 当前账号：每个模型家族一组，5 小时与每周各一条进度条 + 剩余百分比 + 重置倒计时。
+function buildQuotaBars(quota) {
+  const box = node('div', 'quota-bars');
+  for (const entry of quota.view) {
+    const group = node('div', 'quota-group');
+    group.title = quotaWindowTitle(entry);
+    group.appendChild(node('span', 'quota-family', entry.familyLabel));
+    const rows = node('div', 'quota-rows');
+    for (const [key, label] of QUOTA_WINDOWS) {
+      const fraction = quotaFraction(entry[key]);
+      const row = node('div', 'quota-row ' + quotaLevel(fraction));
+      const track = node('span', 'quota-track');
+      const fill = node('span', 'quota-fill');
+      fill.style.width = `${(fraction || 0) * 100}%`;
+      track.appendChild(fill);
+      track.setAttribute('role', 'meter');
+      track.setAttribute('aria-label', `${entry.familyLabel} ${label}剩余额度`);
+      track.setAttribute('aria-valuemin', '0');
+      track.setAttribute('aria-valuemax', '100');
+      if (fraction !== null) track.setAttribute('aria-valuenow', String(Math.round(fraction * 100)));
+      const reset = node('span', 'quota-reset', resetText(entry[key]?.resetAt));
+      if (entry[key]?.resetAt) reset.dataset.resetAt = entry[key].resetAt;
+      row.append(node('span', 'quota-window', label), track, node('span', 'quota-value', quotaPercent(fraction)), reset);
+      rows.appendChild(row);
+    }
+    group.appendChild(rows);
+    box.appendChild(group);
+  }
+  return box;
+}
+
+// 其他账号：一个家族一段文字，5h 与周各自按剩余量着色，不再只露周额度。
+function buildQuotaChips(quota) {
+  return quota.view.map(entry => {
+    const chip = node('span', 'account-quota');
+    chip.title = `${quotaWindowTitle(entry)}\n${ageText(quota.sampledAt)}查询`;
+    chip.appendChild(node('span', 'chip-family', entry.familyLabel));
+    for (const [key, label] of [['fiveHour', '5h'], ['weekly', '周']]) {
+      const fraction = quotaFraction(entry[key]);
+      const part = node('span', 'chip-part');
+      part.append(node('span', 'chip-window', label), node('b', quotaLevel(fraction), quotaPercent(fraction)));
+      chip.appendChild(part);
+    }
+    return chip;
+  });
+}
+
+// 倒计时与“多久前”随轮询每分钟刷新一次，不为此单开定时器。
+let lastTimeTextAt = 0;
+function refreshTimeTexts() {
+  if (Date.now() - lastTimeTextAt < 60000) return;
+  lastTimeTextAt = Date.now();
+  for (const item of document.querySelectorAll('[data-reset-at]')) item.textContent = resetText(item.dataset.resetAt);
+  for (const item of document.querySelectorAll('[data-ago]')) item.textContent = `${item.dataset.agoPrefix}${ageText(item.dataset.ago)}${item.dataset.agoSuffix}`;
+}
+
+function agoNode(className, prefix, iso, suffix = '') {
+  const item = node('span', className, `${prefix}${ageText(iso)}${suffix}`);
+  item.dataset.ago = iso;
+  item.dataset.agoPrefix = prefix;
+  item.dataset.agoSuffix = suffix;
+  return item;
+}
+
+function buildAccountRow(account) {
+  const label = accountLabel(account);
+  const row = node('div', 'account-item' + (account.active ? ' active' : ''));
+  row.title = `捕获于 ${account.capturedAt || '未知'} · 更新于 ${account.updatedAt || '未知'}${account.note ? `\n备注：${account.note}` : ''}`;
+
+  const main = node('div', 'account-main');
+  const line = node('div', 'account-line');
+  line.appendChild(node('span', 'account-name', label));
+  if (account.active) line.appendChild(node('span', 'account-current-tag', '当前'));
+  const email = accountAlias(account) ? node('span', 'account-email', account.email) : null;
+  if (email) email.title = account.email;
+  main.appendChild(line);
+  // 当前账号分两行写身份；其他账号邮箱跟在名字后面，放不下才换行。
+  if (account.active) {
+    const sub = node('div', 'account-sub');
+    if (email) sub.appendChild(email);
+    if (account.lastUsedAt) sub.appendChild(agoNode('account-used', '最近使用 ', account.lastUsedAt));
+    if (sub.childElementCount) main.appendChild(sub);
+  } else if (email) line.appendChild(email);
+
+  const group = node('div', 'account-item-actions');
+  if (!account.active) {
+    const switchBtn = node('button', 'account-btn account-switch', '切换');
+    switchBtn.type = 'button';
+    switchBtn.title = `切换到 ${label}`;
+    switchBtn.setAttribute('aria-label', switchBtn.title);
+    switchBtn.disabled = ['preparing', 'launching', 'cleaning'].includes(phase);
+    switchBtn.addEventListener('click', () => switchAccount(account.id, account.email, accountAlias(account)));
+    group.appendChild(switchBtn);
+  }
+  const moreBtn = node('button', 'account-btn account-more', '⋯');
+  moreBtn.type = 'button';
+  moreBtn.title = '更多操作';
+  moreBtn.setAttribute('aria-label', `${label} 的更多操作`);
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  moreBtn.addEventListener('click', () => openMenu(moreBtn, [
+    { label: '改名称和备注', onSelect: () => editAccountMeta(account) },
+    { label: '导出账号…', onSelect: () => exportAccount(account.id, account.email) },
+    { label: '删除账号档案…', danger: true, onSelect: () => removeAccount(account.id, account.email) }
+  ]));
+  group.appendChild(moreBtn);
+
+  row.append(node('span', 'account-avatar-mini', (label || '?')[0].toUpperCase()), main, group);
+
+  const quota = node('div', 'account-quota-area');
+  const notice = quotaNotice(account.quota);
+  if (notice) quota.appendChild(buildQuotaNotice(notice));
+  else if (account.active) quota.append(buildQuotaBars(account.quota), agoNode('quota-sampled', '额度查询于 ', account.quota.sampledAt));
+  else quota.append(...buildQuotaChips(account.quota));
+  if (!account.active && account.lastUsedAt) quota.appendChild(agoNode('account-used', '', account.lastUsedAt, ' 用过'));
+  row.appendChild(quota);
+  return row;
+}
+
 function renderAccounts(state) {
   const badge = element('accountsStateBadge');
   const emailEl = element('currentAccountEmail');
   const avatar = element('currentAccountAvatar');
   const list = element('accountList');
   if (!list) return;
+  closeMenu();
   const active = state.accounts.find(account => account.active) || null;
+  // 展开时当前账号卡片已写明名字，标题只在收起或没有对应档案时显示。
+  element('accountsCard').classList.toggle('has-active', Boolean(active));
   if (state.current) {
     emailEl.textContent = active ? accountLabel(active) : (state.current.email || '未知账号');
     emailEl.title = state.current.email || '';
     avatar.textContent = (accountLabel(active) || state.current.email || '?')[0].toUpperCase();
-    badge.textContent = state.accounts.length ? `已登录 · ${state.accounts.length}号` : '已登录';
+    badge.textContent = state.accounts.length ? `已登录 · ${state.accounts.length} 个账号` : '已登录';
     badge.style.color = 'var(--green)';
   } else {
     emailEl.textContent = '未检测到登录（请先启动并登录 Antigravity）';
@@ -649,153 +840,12 @@ function renderAccounts(state) {
     badge.textContent = '未登录';
     badge.style.color = 'var(--text-dark)';
   }
-  list.replaceChildren();
-  for (const account of state.accounts) {
-    const row = document.createElement('div');
-    row.className = 'account-item' + (account.active ? ' active' : '');
-    row.title = `捕获于 ${account.capturedAt || '未知'} · 更新于 ${account.updatedAt || '未知'}${account.lastUsedAt ? ` · 最近使用 ${ageText(account.lastUsedAt)}` : ''}`;
-
-    const mini = document.createElement('span');
-    mini.className = 'account-avatar-mini';
-    mini.textContent = (accountLabel(account) || '?')[0].toUpperCase();
-
-    const main = document.createElement('div');
-    main.className = 'account-main';
-    const line = document.createElement('div');
-    line.className = 'account-line';
-    const name = document.createElement('span');
-    name.className = 'account-name';
-    name.textContent = accountLabel(account);
-    line.appendChild(name);
-    if (account.active) {
-      const tag = document.createElement('span');
-      tag.className = 'account-current-tag';
-      tag.textContent = '当前';
-      line.appendChild(tag);
-    }
-    const sub = document.createElement('div');
-    sub.className = 'account-sub';
-    const parts = [];
-    if (accountAlias(account)) {
-      const email = document.createElement('span');
-      email.className = 'account-email';
-      email.textContent = account.email;
-      parts.push(email);
-    }
-    if (account.lastUsedAt) {
-      const used = document.createElement('span');
-      used.className = 'account-used';
-      used.textContent = `最近使用 ${ageText(account.lastUsedAt)}`;
-      parts.push(used);
-    }
-    for (const quotaChip of buildQuotaChips(account)) parts.push(quotaChip);
-    if (!parts.length) {
-      const saved = document.createElement('span');
-      saved.className = 'account-email';
-      saved.textContent = '已保存账号';
-      parts.push(saved);
-    }
-    for (const part of parts) {
-      if (sub.childElementCount) {
-        const sep = document.createElement('span');
-        sep.className = 'sub-sep';
-        sub.appendChild(sep);
-      }
-      sub.appendChild(part);
-    }
-    main.append(line, sub);
-
-    const group = document.createElement('div');
-    group.className = 'account-item-actions';
-    if (!account.active) {
-      const switchBtn = document.createElement('button');
-      switchBtn.type = 'button';
-      switchBtn.className = 'account-btn';
-      switchBtn.textContent = '⇄';
-      switchBtn.title = `切换到 ${accountLabel(account)}`;
-      switchBtn.setAttribute('aria-label', switchBtn.title);
-      switchBtn.disabled = ['preparing', 'launching', 'cleaning'].includes(phase);
-      switchBtn.addEventListener('click', () => switchAccount(account.id, account.email, accountAlias(account)));
-      group.appendChild(switchBtn);
-    }
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'account-btn';
-    editBtn.textContent = '✎';
-    editBtn.title = '编辑别名 / 备注';
-    editBtn.setAttribute('aria-label', editBtn.title);
-    editBtn.addEventListener('click', () => editAccountMeta(account));
-    const exportBtn = document.createElement('button');
-    exportBtn.type = 'button';
-    exportBtn.className = 'account-btn';
-    exportBtn.textContent = '↗';
-    exportBtn.title = '导出为明文 JSON（含登录凭证，注意保管）';
-    exportBtn.setAttribute('aria-label', '导出账号');
-    exportBtn.addEventListener('click', () => exportAccount(account.id, account.email));
-    const removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.className = 'account-btn danger';
-    removeBtn.textContent = '×';
-    removeBtn.title = '删除此账号档案（不影响当前登录）';
-    removeBtn.setAttribute('aria-label', '删除账号');
-    removeBtn.addEventListener('click', () => removeAccount(account.id, account.email));
-    group.append(editBtn, exportBtn, removeBtn);
-
-    row.append(mini, main, group);
-    list.appendChild(row);
-  }
+  // 当前账号始终排在最前，其余保持后端顺序。
+  list.replaceChildren(...[...state.accounts].sort((a, b) => Number(b.active) - Number(a.active)).map(buildAccountRow));
   if (state.errors?.length) {
     for (const item of state.errors) appendLog('SYSTEM', `账号档案 ${item.file} 无法读取: ${item.error}`, 'tag-alert');
   }
   setQuotaButtonCooling(state.quotaRetryAfterMs || 0);
-}
-
-// 额度展示：后端把额度压成两行（Claude/GPT 共用池、Gemini），每行 5h+每周两个值。
-// 每个家族一个 chip：显示周剩余百分比（无周窗口显示 —），悬停看 5h 与重置时间。
-// snapshot: { sampledAt, view: [{family, familyLabel, fiveHour: {remainingFraction, resetAt}|null, weekly: {...}|null}], error }
-function quotaWindowText(entry) {
-  const parts = [];
-  for (const [key, label] of [['fiveHour', '5h'], ['weekly', '每周']]) {
-    const win = entry[key];
-    if (!win || win.remainingFraction === null || win.remainingFraction === undefined) {
-      parts.push(`${label} —`); // 接口未返回该窗口时明示，不静默隐藏
-      continue;
-    }
-    const reset = win.resetAt ? `（${new Date(win.resetAt).toLocaleString()} 重置）` : '';
-    parts.push(`${label} ${Math.round(win.remainingFraction * 100)}%${reset}`);
-  }
-  return parts.join(' · ');
-}
-
-function buildQuotaChips(account) {
-  const quota = account.quota;
-  if (!quota) return [];
-  if (quota.error) {
-    const chip = document.createElement('span');
-    chip.className = 'account-quota quota-error';
-    chip.textContent = '额度获取失败';
-    chip.title = `${quota.error}（${ageText(quota.sampledAt)}前尝试）`;
-    return [chip];
-  }
-  const chips = [];
-  for (const entry of quota.view || []) {
-    const chip = document.createElement('span');
-    const weekly = entry.weekly;
-    const fraction = weekly && weekly.remainingFraction !== null && weekly.remainingFraction !== undefined
-      ? weekly.remainingFraction : null;
-    chip.textContent = `${entry.familyLabel} 周 ${fraction === null ? '—' : `${Math.round(fraction * 100)}%`}`;
-    chip.className = 'account-quota ' + (fraction === null ? 'quota-none' : fraction <= 0.2 ? 'quota-low' : fraction <= 0.5 ? 'quota-mid' : 'quota-ok');
-    chip.title = `${entry.familyLabel}: ${quotaWindowText(entry)}\n采样于 ${ageText(quota.sampledAt)}前`;
-    chips.push(chip);
-  }
-  if (!chips.length) {
-    const chip = document.createElement('span');
-    chip.className = 'account-quota';
-    chip.textContent = '额度未知';
-    chip.title = `已采样 ${ageText(quota.sampledAt)}前，但接口未返回可用额度`;
-    chips.push(chip);
-  }
-  return chips;
 }
 
 // 后端对「刷新额度」有最小间隔（quotaRetryAfterMs 随 /api/accounts 下发）；
@@ -837,9 +887,9 @@ async function refreshQuota() {
     const result = await api.refreshQuota();
     if (result.throttled) {
       throttled = result;
-      appendLog('SYSTEM', `额度刷新太频繁，已跳过（约 ${Math.ceil(result.retryAfterMs / 1000)}s 后可再试）`, 'tag-warn');
+      notify(`额度刷新太频繁，约 ${Math.ceil(result.retryAfterMs / 1000)} 秒后可再试`, 'warn');
     } else {
-      appendLog('SYSTEM', `额度刷新完成：${result.total - result.failed}/${result.total} 个账号成功`, 'tag-proxy');
+      notify(`额度刷新完成：${result.total - result.failed}/${result.total} 个账号成功`, result.failed ? 'warn' : 'ok');
     }
   } catch (error) { report(error); } finally {
     accountsBusy = false;
@@ -851,26 +901,38 @@ async function refreshQuota() {
 }
 
 async function editAccountMeta(account) {
-  const alias = window.prompt(`给账号 ${account.email} 设置显示名称（留空恢复邮箱）：`, accountAlias(account) || '');
-  if (alias === null) return;
-  const note = window.prompt('备注（可留空；取消则保留原备注）：', account.note || '');
-  const payload = { alias: alias.trim() };
-  if (note !== null) payload.note = note.trim();
+  const values = await openDialog({
+    title: '改名称和备注',
+    message: account.email,
+    fields: [
+      { name: 'alias', label: '显示名称（留空则显示邮箱）', value: accountAlias(account) || '', maxLength: 32 },
+      { name: 'note', label: '备注（可留空）', value: account.note || '', maxLength: 200, multiline: true }
+    ],
+    confirmText: '保存'
+  });
+  if (!values) return;
   try {
-    await api.setAccountMeta(account.id, payload);
+    await api.setAccountMeta(account.id, { alias: values.alias.trim(), note: values.note.trim() });
     await loadAccounts();
+    toast('已保存');
   } catch (error) { report(error); }
 }
 
 async function switchAccount(id, email, alias) {
   if (accountsBusy) return;
   const label = alias ? `${alias}（${email}）` : email;
-  if (!window.confirm(`切换到账号 ${label}？\n\nAntigravity 将被关闭并使用该账号的登录凭证重新启动，对话记录保留。`)) return;
+  const confirmed = await confirmDialog({
+    title: '切换账号',
+    message: `切换到 ${label}？Antigravity 会先关闭，再用这个账号重新启动，对话记录会保留。`,
+    confirmText: '切换'
+  });
+  // 等待确认期间可能已有别的账号操作或启动流程开始。
+  if (!confirmed || accountsBusy || ['preparing', 'launching', 'cleaning'].includes(phase)) return;
   accountsBusy = true;
   renderPhase('cleaning');
   try {
     const result = await api.switchAccount(id);
-    appendLog('SYSTEM', result.already ? `账号 ${label} 已是当前登录` : `已切换到账号 ${label}，正在重新启动`, 'tag-proxy');
+    notify(result.already ? `账号 ${label} 已是当前登录` : `已切换到账号 ${label}，正在重新启动`);
   } catch (error) {
     report(error);
     renderPhase('error');
@@ -888,12 +950,15 @@ async function captureCurrentAccount() {
     return await api.captureAccount();
   } catch (error) {
     if (error.code !== 'ACCOUNT_EMAIL_REQUIRED') throw error;
-    const email = window.prompt(
-      '新版 Antigravity 不再在登录凭证中保存邮箱，无法自动识别当前账号。\n请输入当前登录的 Google 账号邮箱：',
-      error.suggestion || ''
-    );
-    if (!email || !email.trim()) throw error;
-    return api.captureAccount(email.trim());
+    const values = await openDialog({
+      title: '填写当前账号邮箱',
+      message: '新版 Antigravity 不再在登录凭证里保存邮箱，无法自动识别当前账号。请填写现在登录的 Google 邮箱。',
+      fields: [{ name: 'email', label: 'Google 账号邮箱', value: error.suggestion || '', placeholder: 'name@gmail.com' }],
+      confirmText: '保存',
+      validate: input => /^\S+@\S+$/.test(input.email.trim())
+    });
+    if (!values) throw error;
+    return api.captureAccount(values.email.trim());
   }
 }
 
@@ -902,45 +967,60 @@ async function captureAccount() {
   accountsBusy = true;
   try {
     const result = await captureCurrentAccount();
-    appendLog('SYSTEM', result.created ? `已保存账号 ${result.email} 的登录档案` : `账号 ${result.email} 的档案已更新`, 'tag-proxy');
+    notify(result.created ? `已保存账号 ${result.email} 的登录档案` : `账号 ${result.email} 的档案已更新`);
   } catch (error) { report(error); } finally { accountsBusy = false; }
   // 同 switchAccount：busy 释放后再刷新，避免刷新被 loadAccounts 的守卫吞掉。
   await loadAccounts();
 }
 
 async function removeAccount(id, email) {
-  // 两步确认：防止与"切换"并排时的误点（第二遍要求输入邮箱首段）。
-  if (!window.confirm(`删除账号档案 ${email}？\n\n仅删除本地保存的凭证档案，不影响当前登录状态。删除后将无法一键切换到该账号，除非重新登录并保存。`)) return;
-  const hand = window.prompt(`确认删除请输入该邮箱 @ 前的部分（如 ${email.split('@')[0]}）：`, '');
-  if (hand === null) return;
-  if (hand.trim().toLowerCase() !== email.split('@')[0].toLowerCase()) {
-    appendLog('SYSTEM', '输入不匹配，已取消删除', 'tag-warn');
-    return;
-  }
+  // 必须手输邮箱前半段才能点删除，防止误删。
+  const prefix = email.split('@')[0];
+  const values = await openDialog({
+    title: '删除账号档案',
+    message: `将删除 ${email} 在本机保存的登录档案，不影响当前登录。删除后要重新登录并保存，才能再一键切换到它。`,
+    fields: [{ name: 'prefix', label: `请输入 ${prefix} 确认删除`, placeholder: prefix }],
+    confirmText: '删除',
+    danger: true,
+    validate: input => input.prefix.trim().toLowerCase() === prefix.toLowerCase()
+  });
+  if (!values) return;
   try {
     await api.removeAccount(id);
-    appendLog('SYSTEM', `已删除账号档案 ${email}`, 'tag-proxy');
     await loadAccounts();
+    notify(`已删除账号档案 ${email}`);
   } catch (error) { report(error); }
 }
 
+// 系统文件窗口同一时间只开一个。
+let pickingFile = false;
 async function exportAccount(id, email) {
-  const path = window.prompt(`导出账号 ${email} 为明文 JSON 文件（包含登录凭证，请妥善保管）。\n请输入导出文件完整路径：`, '');
-  if (!path) return;
+  const confirmed = await confirmDialog({
+    title: '导出账号',
+    message: `导出的文件里有 ${email} 的明文登录凭证，拿到文件的人可以登录这个账号。请只存放在安全的位置。`,
+    confirmText: '选择保存位置'
+  });
+  if (!confirmed) return;
+  if (pickingFile) return;
+  pickingFile = true;
   try {
-    const result = await api.exportAccount(id, path.trim());
-    appendLog('SYSTEM', `已导出 ${email} 到 ${result.path}`, 'tag-warn');
-  } catch (error) { report(error); }
+    const { path } = await api.browseAccountFile({ mode: 'save', email });
+    if (!path) return;
+    const result = await api.exportAccount(id, path);
+    notify(`已导出 ${email} 到 ${result.path}`, 'warn');
+  } catch (error) { report(error); } finally { pickingFile = false; }
 }
 
 async function importAccount() {
-  const path = window.prompt('导入账号档案 JSON 文件。\n请输入文件完整路径：', '');
-  if (!path) return;
+  if (pickingFile) return;
+  pickingFile = true;
   try {
-    const result = await api.importAccount(path.trim());
-    appendLog('SYSTEM', result.created ? `已导入账号 ${result.email}` : `已导入并更新账号 ${result.email}`, 'tag-proxy');
+    const { path } = await api.browseAccountFile({ mode: 'open' });
+    if (!path) return;
+    const result = await api.importAccount(path);
     await loadAccounts();
-  } catch (error) { report(error); }
+    notify(result.created ? `已导入账号 ${result.email}` : `已导入并更新账号 ${result.email}`);
+  } catch (error) { report(error); } finally { pickingFile = false; }
 }
 
 async function beginAddAccount() {
@@ -965,7 +1045,7 @@ async function finishAddAccount() {
   btn.disabled = true;
   try {
     const result = await captureCurrentAccount();
-    appendLog('SYSTEM', `添加账号成功: ${result.email}`, 'tag-proxy');
+    notify(`添加账号成功: ${result.email}`);
     element('accountModal').style.display = 'none';
     await loadAccounts();
   } catch (error) {
@@ -1352,7 +1432,7 @@ async function refreshTokenUsage() {
     const data = await api.refreshTokenUsage(false);
     lastTokenUsageAt = Date.now();
     renderTokenUsage(data);
-    appendLog('SYSTEM', `本机 Token 统计已刷新（累计 ${formatCompactTokens(data.summary?.totalTokens)}）`, 'tag-proxy');
+    notify(`本机 Token 统计已刷新（累计 ${formatCompactTokens(data.summary?.totalTokens)}）`);
   } catch (error) {
     report(error);
   } finally {
@@ -1482,6 +1562,7 @@ for (const id of ['proxyPortInput', 'proxyToggle', 'i18nToggle', 'contextMonitor
 }
 
 async function init() {
+  setupDialogs();
   applyTheme(currentTheme());
   initCollapsedState();
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', e => {
@@ -1505,6 +1586,7 @@ async function init() {
   pollTimer = setInterval(async () => {
     if (refreshing) return;
     refreshing = true;
+    refreshTimeTexts();
     try { renderStatus(await api.status()); }
     catch { /* EventSource and the next poll reconnect without ending the backend session. */ }
     finally { refreshing = false; }

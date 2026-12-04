@@ -62,17 +62,17 @@
   </section>
 
   <main class="dashboard">
-    <!-- 账号矩阵：面板主角（支持收起/展开） -->
+    <!-- 账号：面板主角（支持收起/展开） -->
     <section class="panel accounts-panel" id="accountsCard" style="display: none;">
       <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="accounts">
         <div class="panel-head-main">
-          <span class="panel-kicker">账号矩阵</span>
+          <span class="panel-kicker">账号</span>
           <span class="panel-title" id="currentAccountEmail">未检测到登录</span>
         </div>
         <div class="panel-head-side">
           <span class="account-avatar" id="currentAccountAvatar">👤</span>
           <span class="panel-state" id="accountsStateBadge">读取中</span>
-          <button type="button" class="collapse-btn" id="accountsCollapseBtn" data-action="toggle-collapse" data-collapse-target="accounts" aria-expanded="true" title="收起或展开账号矩阵">
+          <button type="button" class="collapse-btn" id="accountsCollapseBtn" data-action="toggle-collapse" data-collapse-target="accounts" aria-expanded="true" title="收起或展开账号">
             <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
           </button>
         </div>
@@ -410,6 +410,24 @@
       </div>
     </div>
   </div>
+  <!-- 通用表单/确认弹窗：切换、改名、导出、删除、补邮箱共用 -->
+  <div class="modal-backdrop" id="formModal" style="display:none;">
+    <form class="modal-card" id="formModalForm" role="dialog" aria-modal="true" aria-labelledby="formModalTitle" aria-describedby="formModalDesc" autocomplete="off" novalidate>
+      <div class="modal-head">
+        <div class="modal-title" id="formModalTitle"></div>
+        <button type="button" class="modal-close-btn" id="formModalClose" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc" id="formModalDesc"></p>
+        <div class="predictive-form" id="formModalFields"></div>
+      </div>
+      <div class="modal-foot"><div class="modal-foot-right">
+        <button type="button" class="btn-modal-cancel" id="formModalCancel">取消</button>
+        <button type="submit" class="btn-path-action btn-save" id="formModalConfirm">确定</button>
+      </div></div>
+    </form>
+  </div>
+  <div class="toast-stack" id="toastStack" role="status" aria-live="polite"></div>
   <script type="module" src="/ui/launcher.js"></script>
 </body>
 </html>

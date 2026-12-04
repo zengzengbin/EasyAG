@@ -23,7 +23,7 @@ test('The packaged Lite backend runs with its own modules and dictionary without
   const status = await (await fetch(url + '/api/status')).json();
   assert.ok(status.dictEntries > 3000);
   assert.equal(status.clientRunning, false);
-  for (const route of ['/', '/ui/launcher.js', '/ui/launcher.css', '/ui/api.js', '/assets/logo-32.png']) {
+  for (const route of ['/', '/ui/launcher.js', '/ui/launcher.css', '/ui/api.js', '/ui/dialog.js', '/assets/logo-32.png']) {
     assert.equal((await fetch(url + route)).status, 200, route);
   }
   await app.close('test resource cleanup');

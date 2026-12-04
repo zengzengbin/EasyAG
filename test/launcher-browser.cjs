@@ -32,20 +32,28 @@ async function main() {
   let conflict = false;
   let proxyDown = false;
   let cleanupFails = false;
+  let cancelPick = false;
+  let needEmail = false;
   // 可变账号状态：switch 路由翻转 active，用于断言切号后 UI 面板确实刷新。
+  const sampledAt = new Date(Date.now() - 5 * 60000).toISOString();
+  const resetSoon = new Date(Date.now() + 138 * 60000).toISOString();
+  const quotaOf = (fiveHour, weekly) => ({ sampledAt, error: null, view: [
+    { family: 'claude', familyLabel: 'Claude/GPT', fiveHour: { remainingFraction: fiveHour, resetAt: resetSoon }, weekly: { remainingFraction: weekly, resetAt: resetSoon } },
+    { family: 'gemini', familyLabel: 'Gemini', fiveHour: null, weekly: { remainingFraction: 0.9, resetAt: new Date(Date.now() - 60000).toISOString() } }
+  ] });
   const accountsState = {
     supported: true,
     current: { email: 'active@gmail.com', authMethod: 'consumer', scope: 'u-1' },
     accounts: [
-      { id: 'active', email: 'active@gmail.com', authMethod: 'consumer', alias: null, note: null, capturedAt: 't1', updatedAt: 't2', lastUsedAt: new Date().toISOString(), active: true },
-      { id: 'second', email: 'second@gmail.com', authMethod: 'consumer', alias: '备用号', note: '测试备注', capturedAt: 't1', updatedAt: 't2', lastUsedAt: null, active: false }
+      { id: 'active', email: 'active@gmail.com', authMethod: 'consumer', alias: null, note: null, capturedAt: 't1', updatedAt: 't2', lastUsedAt: new Date().toISOString(), active: true, quota: quotaOf(0.12, 0.78) },
+      { id: 'second', email: 'second@gmail.com', authMethod: 'consumer', alias: '备用号', note: '测试备注', capturedAt: 't1', updatedAt: 't2', lastUsedAt: null, active: false, quota: quotaOf(0.05, 0.6) }
     ],
     errors: []
   };
   const server = http.createServer(async (req, res) => {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (!route.startsWith('/api/')) {
-      const files = { '/': 'index.html', '/ui/launcher.js': 'ui/launcher.js', '/ui/api.js': 'ui/api.js', '/ui/launcher.css': 'ui/launcher.css' };
+      const files = { '/': 'index.html', '/ui/launcher.js': 'ui/launcher.js', '/ui/api.js': 'ui/api.js', '/ui/dialog.js': 'ui/dialog.js', '/ui/launcher.css': 'ui/launcher.css' };
       if (!files[route]) { res.writeHead(404); res.end(); return; }
       res.setHeader('Content-Type', route.endsWith('.js') ? 'text/javascript' : route.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8');
       res.end(fs.readFileSync(path.join(root, files[route])));
@@ -100,7 +108,12 @@ async function main() {
       accountsState.current = { email: 'second@gmail.com', authMethod: 'consumer', scope: 'u-2' };
       result = { ok: true, email: 'second@gmail.com' };
     }
-    if (route === '/api/accounts/capture') result = { ok: true, id: 'second', email: 'second@gmail.com', created: true };
+    if (route === '/api/accounts/browse') result = { ok: true, path: input.mode === 'save' ? (cancelPick ? null : 'D:\\Synthetic\\out.json') : 'D:\\Synthetic\\in.json' };
+    if (route === '/api/accounts/export') result = { ok: true, email: 'second@gmail.com', path: input.path };
+    if (route === '/api/accounts/import') result = { ok: true, created: true, email: 'third@gmail.com' };
+    if (route === '/api/accounts/remove') result = { ok: true, email: 'second@gmail.com' };
+    if (route === '/api/accounts/capture' && needEmail && !input.email) { res.statusCode = 400; result = { ok: false, code: 'ACCOUNT_EMAIL_REQUIRED', error: '需要邮箱', suggestion: 'hint@gmail.com' }; }
+    else if (route === '/api/accounts/capture') result = { ok: true, id: 'second', email: 'second@gmail.com', created: true };
     if (route === '/api/accounts/meta') result = { ok: true, id: input.id, email: 'second@gmail.com', alias: input.alias, note: input.note };
     if (route === '/api/token-usage' || route === '/api/token-usage/refresh') {
       result = {
@@ -257,13 +270,82 @@ async function main() {
     assert.equal(await evaluate("document.getElementById('logCleanupToggle').checked"), true);
     assert.match(await evaluate("document.querySelector('#accountList .account-item.active .account-used').textContent"), /最近使用/);
     assert.equal(await evaluate("document.querySelector('#accountList .account-item:not(.active) .account-name').textContent"), '备用号');
-    await evaluate("window.prompt = message => message.includes('显示名称') ? '工作号' : '新的备注'");
-    await evaluate("document.querySelectorAll('#accountList .account-item:not(.active) .account-btn')[1].click()");
-    await sleep(300);
+    // 当前账号：5 小时与每周都要可见，颜色按各自剩余量，重置点已过要提示刷新。
+    assert.equal(await evaluate("document.querySelectorAll('#accountList .account-item.active .quota-row').length"), 4);
+    assert.match(await evaluate("document.querySelector('#accountList .account-item.active .quota-row').textContent"), /5 小时12%2 小时 1[78] 分后重置/);
+    assert.equal(await evaluate("document.querySelector('#accountList .account-item.active .quota-row').classList.contains('quota-low')"), true);
+    assert.equal(await evaluate("document.querySelector('#accountList .account-item.active .quota-fill').style.width"), '12%');
+    assert.match(await evaluate("document.querySelectorAll('#accountList .account-item.active .quota-row')[2].textContent"), /—/);
+    assert.match(await evaluate("document.querySelectorAll('#accountList .account-item.active .quota-row')[3].textContent"), /90%已重置，待刷新/);
+    assert.match(await evaluate("document.querySelector('#accountList .account-item:not(.active) .account-quota').textContent"), /Claude\/GPT5h5%周60%/);
+    assert.equal(await evaluate("document.querySelector('#accountList .account-item:not(.active) .account-quota b').className"), 'quota-low');
+    assert.equal(await evaluate("[...document.querySelectorAll('#accountList .account-email')].every(item => item.scrollWidth <= item.clientWidth)"), true);
+    assert.equal(await evaluate("[...document.querySelectorAll('#accountsBody button')].every(item => item.offsetHeight >= 28 && item.offsetWidth >= 28)"), true);
+    assert.equal(await evaluate("document.body.innerHTML.includes('前前')"), false);
+    const openRowMenu = async index => {
+      await evaluate("document.querySelector('#accountList .account-item:not(.active) .account-more').click()");
+      await waitFor("document.querySelectorAll('.row-menu-item').length === 3");
+      if (index !== undefined) await evaluate("document.querySelectorAll('.row-menu-item')[" + index + "].click()");
+    };
+    const formOpen = "document.getElementById('formModal').style.display === 'flex'";
+    const setField = (name, value) => evaluate("(() => { const input = document.querySelector('#formModalFields [name=" + name + "]'); input.value = " + JSON.stringify(value) + "; input.dispatchEvent(new Event('input', { bubbles: true })); })()");
+    const escape = () => evaluate("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+    // 更多菜单：Esc 关闭且焦点回到按钮。
+    await openRowMenu();
+    await evaluate("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))");
+    assert.equal(await evaluate("document.querySelector('.row-menu')"), null);
+    assert.equal(await evaluate("document.activeElement.classList.contains('account-more')"), true);
+    // 浏览器自带弹窗不得再出现。
+    await evaluate("window.prompt = window.confirm = window.alert = () => { throw new Error('native dialog used'); }");
+    // 删除：没输对邮箱前半段时不能点，Esc 取消不发请求。
+    await openRowMenu(2);
+    await waitFor(formOpen);
+    assert.equal(await evaluate("document.getElementById('formModalConfirm').disabled"), true);
+    await setField('prefix', 'wrong');
+    assert.equal(await evaluate("document.getElementById('formModalConfirm').disabled"), true);
+    await escape();
+    await waitFor("!(" + formOpen + ")");
+    assert.ok(!calls.some(call => call.route === '/api/accounts/remove'));
+    await openRowMenu(2);
+    await setField('prefix', 'Second');
+    await click('formModalConfirm');
+    await waitFor("document.getElementById('toastStack').textContent.includes('已删除账号档案')");
+    assert.ok(calls.some(call => call.route === '/api/accounts/remove' && call.input.id === 'second'));
+    // 导出：先警告再选位置；选择窗口里取消时不导出。
+    cancelPick = true;
+    await openRowMenu(1);
+    await click('formModalConfirm');
+    await waitFor("!(" + formOpen + ")");
+    await sleep(200);
+    assert.ok(!calls.some(call => call.route === '/api/accounts/export'));
+    cancelPick = false;
+    await openRowMenu(1);
+    await click('formModalConfirm');
+    await waitFor("document.getElementById('toastStack').textContent.includes('已导出')");
+    assert.ok(calls.some(call => call.route === '/api/accounts/export' && call.input.path === 'D:\\Synthetic\\out.json'));
+    await evaluate("document.querySelector('.account-actions [data-action=import-account]').click()");
+    await waitFor("document.getElementById('toastStack').textContent.includes('已导入账号')");
+    assert.ok(calls.some(call => call.route === '/api/accounts/import' && call.input.path === 'D:\\Synthetic\\in.json'));
+    // 改名与备注同一个表单；跨一次轮询后输入不能丢。
+    await openRowMenu(0);
+    await waitFor(formOpen);
+    assert.equal(await evaluate("document.querySelector('#formModalFields [name=note]').value"), '测试备注');
+    await setField('alias', '工作号');
+    await setField('note', '新的备注');
+    await sleep(3200);
+    assert.equal(await evaluate("document.querySelector('#formModalFields [name=alias]').value"), '工作号');
+    await click('formModalConfirm');
+    await waitFor("document.getElementById('toastStack').textContent.includes('已保存')");
     assert.ok(calls.some(call => call.route === '/api/accounts/meta' && call.input.id === 'second' && call.input.alias === '工作号' && call.input.note === '新的备注'));
     calls.length = 0;
-    await evaluate("window.confirm = () => true");
     await evaluate("[...document.querySelectorAll('#accountList .account-item:not(.active) .account-btn')][0].click()");
+    await waitFor(formOpen);
+    await click('formModalCancel');
+    await sleep(150);
+    assert.ok(!calls.some(call => call.route === '/api/accounts/switch'), 'Cancel must not switch');
+    await evaluate("document.querySelector('#accountList .account-item:not(.active) .account-switch').click()");
+    await waitFor(formOpen);
+    await click('formModalConfirm');
     await waitFor("[...document.querySelectorAll('#consoleBox .log-line')].some(l => l.textContent.includes('已切换到账号'))");
     assert.ok(calls.some(call => call.route === '/api/accounts/switch' && call.input.id === 'second'));
     // 切号后面板必须刷新：顶栏与“当前”标记要跟着切到新账号（accountsBusy 守卫吞刷新曾致卡死）。
@@ -274,6 +356,18 @@ async function main() {
     await evaluate("document.querySelector('.account-actions [data-action=capture-account]').click()");
     await waitFor("[...document.querySelectorAll('#consoleBox .log-line')].some(l => l.textContent.includes('已保存账号'))");
     assert.ok(calls.some(call => call.route === '/api/accounts/capture'));
+    // 补邮箱弹窗叠在添加引导上时，Esc 只关上层。
+    await evaluate("document.querySelector('.account-actions [data-action=add-account]').click()");
+    await waitFor("document.getElementById('accountModal').style.display === 'flex'");
+    needEmail = true;
+    await click('finishAddAccountBtn');
+    await waitFor(formOpen);
+    assert.equal(await evaluate("document.querySelector('#formModalFields [name=email]').value"), 'hint@gmail.com');
+    await escape();
+    await waitFor("!(" + formOpen + ")");
+    assert.equal(await evaluate("document.getElementById('accountModal').style.display"), 'flex');
+    needEmail = false;
+    await evaluate("document.querySelector('[data-action=dismiss-account]').click()");
     calls.length = 0;
     await evaluate("document.querySelector('.account-actions [data-action=add-account]').click()");
     await waitFor("document.getElementById('accountModal').style.display === 'flex'");
