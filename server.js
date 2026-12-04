@@ -4,6 +4,7 @@ const readline = require('node:readline');
 const { normalizePath } = require('./adapters/desktop/discovery');
 const { resolveRuntimeRoot } = require('./features/updater');
 const { readJson, writeJson } = require('./core/storage');
+const { parseHostLine } = require('./desktop/tray');
 
 const native = process.env.EASYAG_TAURI === '1';
 const bundledRoot = process.pkg ? path.dirname(process.execPath) : __dirname;
@@ -56,7 +57,11 @@ process.on('unhandledRejection', error => {
 
 if (native) {
   readline.createInterface({ input: process.stdin })
-    .on('line', line => { if (line === 'quit') void app.close('原生窗口关闭'); })
+    .on('line', line => {
+      const command = parseHostLine(line);
+      if (command?.cmd === 'quit') void app.close('原生窗口关闭');
+      else if (command?.cmd === 'switch_account') void app.traySwitch(command.id);
+    })
     .on('close', () => { void app.close('原生宿主管道关闭'); });
 }
 

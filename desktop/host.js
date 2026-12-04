@@ -75,6 +75,9 @@ function createHost({ native, testMode, events }) {
     hide: () => send({ cmd: 'hide_easyag' }),
     show: () => send({ cmd: 'popup' }),
     setTheme: value => send({ cmd: 'theme', value }),
+    // 托盘“切换账号”子菜单的内容，以及从托盘操作失败时给用户看的提示框。
+    trayAccounts: items => send({ cmd: 'tray_accounts', items }),
+    notice: (title, text) => send({ cmd: 'notice', title, text }),
     dispose() {}
   };
 }

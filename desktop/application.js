@@ -11,6 +11,7 @@ const { CdpHub } = require('../adapters/desktop/cdp');
 const { rendererSource } = require('../adapters/desktop/renderer');
 const { createDesktopAdapter } = require('../adapters/desktop');
 const { createHost } = require('./host');
+const { createTraySync, noticeText } = require('./tray');
 const { createApi } = require('./api');
 const { LanguageService } = require('../adapters/desktop/language-service');
 const { ContextMonitor } = require('../features/context-monitor');
@@ -39,6 +40,10 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     proxyPort: () => settings.get().enableProxy ? settings.get().port : null
   });
   const accounts = new Accounts({ dataDir, events });
+  const traySync = createTraySync({ listAccounts: () => accounts.list(), send: items => host.trayAccounts(items) });
+  // 账号档案或当前登录变化都会写 ACCOUNT 日志，借此刷新托盘菜单。
+  events.on('message', item => { if (item?.category === 'ACCOUNT') traySync.schedule(); });
+  let switching = false;
   // 额度直连 Google（用户手动触发）：开启免 TUN 代理时经本地代理端口走 CONNECT 隧道；
   // 出站 User-Agent 优先从本机已安装的 Antigravity 桌面版动态提取同源 (version, cl)。
   const quotaRemote = new QuotaRemote({
@@ -215,7 +220,15 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     },
     // Account switch orchestration: stop Antigravity (a live daemon would
     // overwrite the credential back), apply the profile, relaunch if it ran.
+    // 面板和托盘都会调用这里，同一时间只允许一次切换。
     async switchAccount(id) {
+      if (switching || ['preparing', 'launching', 'cleaning'].includes(session.phase)) {
+        return { ok: false, error: '正在启动或切换中，请稍后再试', code: 'BUSY' };
+      }
+      switching = true;
+      try { return await this.switchAccountNow(id); } finally { switching = false; }
+    },
+    async switchAccountNow(id) {
       const state = await accounts.list();
       if (!state.supported) return { ok: false, error: '当前平台不支持账号切换（仅 Windows）', code: 'UNSUPPORTED' };
       const target = state.accounts.find(account => account.id === id);
@@ -233,11 +246,27 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       }
       return { ...result, ok: true };
     },
+    // 托盘确认框点了“是”之后由外壳发来；结果写日志，失败时弹提示框。
+    async traySwitch(id) {
+      let result;
+      try { result = await this.switchAccount(id); } catch (error) { result = { ok: false, error: error.message }; }
+      if (result.ok) {
+        const email = result.switchedEmail || result.email;
+        events.log('SYSTEM', result.already ? `账号 ${email} 已是当前登录` : `已从托盘切换到账号 ${email}`, 'tag-proxy');
+      } else {
+        events.log('SYSTEM', `托盘切换账号失败: ${result.error}`, 'tag-warn');
+        host.notice('切换账号失败', noticeText(result.error));
+      }
+      void traySync.push().catch(() => {});
+      return result;
+    },
+    syncTray: state => traySync.push(state),
     async start() {
       const port = await api.listen(native ? 0 : 19823);
       events.log('SYSTEM', `EasyAG 桌面内核就绪，已载入 ${Object.keys(dictionary).length} 条汉化词条`, 'tag-proxy');
       if (process.env.EASYAG_READY_FILE) writeJson(process.env.EASYAG_READY_FILE, { port, pid: process.pid });
       if (!native && !testMode) host.open(`http://127.0.0.1:${port}`);
+      void traySync.push().catch(() => {});
       void session.attachExisting().catch(error => events.log('SYSTEM', error.message, 'tag-warn')).finally(() => {
         if (!testMode && settings.get().enableLogCleanup) void logCleanup.run();
       });
@@ -248,6 +277,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       closing = (async () => {
         events.log('SYSTEM', '正在退出: ' + reason, 'tag-warn');
         autoArchive.stop();
+        traySync.dispose();
         const result = await session.close(reason);
         host.dispose();
         api.close();

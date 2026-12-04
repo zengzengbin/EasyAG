@@ -1,14 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{
     fs, io::Write,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
 };
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -17,8 +17,61 @@ const RECLAIM_AFTER: Duration = Duration::from_secs(180);
 
 struct Backend {
     child: Mutex<Option<Child>>,
+    /// Kept apart from the child so tray commands can be written while it runs.
+    stdin: Mutex<Option<ChildStdin>>,
     closing: AtomicBool,
     port: Mutex<Option<u16>>,
+}
+
+/// One entry of the tray "切换账号" submenu, as pushed by the backend.
+#[derive(Clone, serde::Deserialize)]
+struct TrayAccount {
+    id: String,
+    label: String,
+    active: bool,
+}
+
+#[derive(Default)]
+struct TrayState {
+    accounts: Mutex<Vec<TrayAccount>>,
+    /// A confirm box is already open; ignore further clicks until it closes.
+    confirming: AtomicBool,
+}
+
+/// Write one command line to the backend's stdin.
+fn send_to_backend(app: &tauri::AppHandle, line: &str) -> bool {
+    let backend = app.state::<Backend>();
+    let Ok(mut slot) = backend.stdin.lock() else { return false };
+    match slot.as_mut() {
+        Some(input) => writeln!(input, "{line}").and_then(|_| input.flush()).is_ok(),
+        None => false,
+    }
+}
+
+const MB_OK: u32 = 0x0;
+const MB_YESNO: u32 = 0x4;
+const MB_ICONWARNING: u32 = 0x30;
+const MB_ICONQUESTION: u32 = 0x20;
+const MB_DEFBUTTON2: u32 = 0x100;
+const MB_SETFOREGROUND: u32 = 0x10000;
+const MB_TOPMOST: u32 = 0x40000;
+const IDYES: i32 = 6;
+
+/// Native Windows message box; returns the button id. Call it off the main thread.
+#[cfg(windows)]
+fn message_box(title: &str, text: &str, flags: u32) -> i32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    let wide = |value: &str| value.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide(title));
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags | MB_SETFOREGROUND | MB_TOPMOST) }
+}
+
+#[cfg(not(windows))]
+fn message_box(_title: &str, _text: &str, _flags: u32) -> i32 {
+    0
 }
 
 fn normalize_path<P: AsRef<std::path::Path>>(path: P) -> std::path::PathBuf {
@@ -37,6 +90,12 @@ fn normalize_path<P: AsRef<std::path::Path>>(path: P) -> std::path::PathBuf {
 
 fn stop_backend(backend: &Backend) {
     backend.closing.store(true, Ordering::SeqCst);
+    if let Ok(mut input) = backend.stdin.lock() {
+        // Dropping the handle after "quit" also closes the pipe.
+        if let Some(mut input) = input.take() {
+            let _ = writeln!(input, "quit");
+        }
+    }
     if let Ok(mut slot) = backend.child.lock() {
         if let Some(mut child) = slot.take() {
             if let Some(mut input) = child.stdin.take() {
@@ -235,14 +294,75 @@ fn open_url(url: &str) {
     }
 }
 
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+const ACCOUNT_PREFIX: &str = "acct:";
+
+fn build_tray_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
     let web = MenuItem::with_id(app, "web", "浏览器控制台", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出应用", true, Some("Ctrl+Q"))?;
-    let menu = Menu::with_items(
+    let accounts = app.state::<TrayState>().accounts.lock().map(|list| list.clone()).unwrap_or_default();
+    // "&" would turn into a keyboard shortcut marker in Windows menus.
+    let checks = accounts
+        .iter()
+        .map(|account| {
+            let label = account.label.replace('&', "&&");
+            CheckMenuItem::with_id(app, format!("{ACCOUNT_PREFIX}{}", account.id), label, !account.active, account.active, None::<&str>)
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    let empty = MenuItem::with_id(app, "acct-none", "还没有保存的账号", false, None::<&str>)?;
+    let entries: Vec<&dyn IsMenuItem<tauri::Wry>> = if checks.is_empty() {
+        vec![&empty]
+    } else {
+        checks.iter().map(|item| item as &dyn IsMenuItem<tauri::Wry>).collect()
+    };
+    let switcher = Submenu::with_id_and_items(app, "accounts", "切换账号", true, &entries)?;
+    Menu::with_items(
         app,
-        &[&show, &web, &PredefinedMenuItem::separator(app)?, &quit],
-    )?;
+        &[&show, &switcher, &web, &PredefinedMenuItem::separator(app)?, &quit],
+    )
+}
+
+fn refresh_tray_menu(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let (Ok(menu), Some(tray)) = (build_tray_menu(&handle), handle.tray_by_id("easyag-tray")) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    });
+}
+
+/// Ask before switching: it closes Antigravity and restarts it with the other account.
+fn confirm_account_switch(app: &tauri::AppHandle, id: &str) {
+    let state = app.state::<TrayState>();
+    let account = state.accounts.lock().ok().and_then(|list| list.iter().find(|item| item.id == id).cloned());
+    let Some(account) = account else { return };
+    if account.active || state.confirming.swap(true, Ordering::SeqCst) {
+        refresh_tray_menu(app);
+        return;
+    }
+    if cfg!(not(windows)) {
+        state.confirming.store(false, Ordering::SeqCst);
+        show_main_window(app);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let text = format!("切换到 {}？\n\nAntigravity 会先关闭，再用这个账号重新启动，对话记录会保留。", account.label);
+        let answer = message_box("切换账号", &text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+        app.state::<TrayState>().confirming.store(false, Ordering::SeqCst);
+        if answer == IDYES {
+            let command = serde_json::json!({ "cmd": "switch_account", "id": account.id }).to_string();
+            if !send_to_backend(&app, &command) {
+                message_box("切换账号失败", "EasyAG 后台没有响应，请重新打开 EasyAG 后再试。", MB_OK | MB_ICONWARNING);
+            }
+        }
+        // Windows ticks a check item as soon as it is clicked; redraw from the real state.
+        refresh_tray_menu(&app);
+    });
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let menu = build_tray_menu(app.handle())?;
 
     let mut builder = TrayIconBuilder::with_id("easyag-tray")
         .tooltip("EasyAntigravity Lite")
@@ -250,6 +370,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
+            id if id.starts_with(ACCOUNT_PREFIX) => confirm_account_switch(app, &id[ACCOUNT_PREFIX.len()..]),
             "web" => {
                 let port = app.state::<Backend>().port.lock().ok().and_then(|p| *p);
                 if let Some(port) = port {
@@ -326,6 +447,9 @@ fn start_backend(app: &tauri::AppHandle) -> Result<u16, Box<dyn std::error::Erro
             return Err("Window closed".into());
         }
         let mut child = command.spawn()?;
+        if let Ok(mut input) = backend.stdin.lock() {
+            *input = child.stdin.take();
+        }
         if let Some(stdout) = child.stdout.take() {
             let handle = app.clone();
             std::thread::spawn(move || {
@@ -342,6 +466,21 @@ fn start_backend(app: &tauri::AppHandle) -> Result<u16, Box<dyn std::error::Erro
                             match v["cmd"].as_str().unwrap_or("") {
                                 "popup" | "focus" => show_main_window(&handle),
                                 "hide_easyag" | "hide" => hide_main_window(&handle),
+                                "tray_accounts" => {
+                                    if let Ok(items) = serde_json::from_value::<Vec<TrayAccount>>(v["items"].clone()) {
+                                        if let Ok(mut list) = handle.state::<TrayState>().accounts.lock() {
+                                            *list = items;
+                                        }
+                                        refresh_tray_menu(&handle);
+                                    }
+                                }
+                                "notice" => {
+                                    let title = v["title"].as_str().unwrap_or("EasyAG").to_string();
+                                    let text = v["text"].as_str().unwrap_or("").to_string();
+                                    std::thread::spawn(move || {
+                                        message_box(&title, &text, MB_OK | MB_ICONWARNING);
+                                    });
+                                }
                                 "theme" => {
                                     if let Some(window) = handle.get_webview_window("main") {
                                         let theme = match v["value"].as_str() {
@@ -421,10 +560,12 @@ fn main() {
         }))
         .manage(Backend {
             child: Mutex::new(None),
+            stdin: Mutex::new(None),
             closing: AtomicBool::new(false),
             port: Mutex::new(None),
         })
         .manage(MainWindow::default())
+        .manage(TrayState::default())
         .setup(|app| {
             let _ = setup_tray(app);
             #[cfg(target_os = "macos")]

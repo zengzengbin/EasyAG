@@ -114,7 +114,9 @@ function createApi(app) {
         return json(response, result, result.ok ? 200 : 409);
       }
       if (method === 'GET' && route === '/api/accounts') {
-        return json(response, app.quotaRemote.decorate(await app.accounts.list()));
+        const state = await app.accounts.list();
+        void app.syncTray?.(state).catch(() => {});
+        return json(response, app.quotaRemote.decorate(state));
       }
       if (method === 'POST' && route === '/api/quota/refresh') {
         return json(response, await app.quotaRemote.refresh());
