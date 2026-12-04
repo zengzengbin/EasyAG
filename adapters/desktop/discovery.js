@@ -11,7 +11,24 @@ function normalizePath(value) {
   return value.startsWith('\\\\?\\') ? value.slice(4) : value;
 }
 
-function findFromRegistry(name) {
+// 状态轮询会反复查安装路径，而每次查注册表要同步启动多个 reg.exe（实测 120ms 以上）。
+// 查到的路径只要文件还在就一直用；没查到的隔 5 分钟再查（默认安装目录仍每次直接检查）。
+const REGISTRY_MISS_TTL_MS = 5 * 60 * 1000;
+
+function createRegistryLookup({ query = queryRegistry, exists = fs.existsSync, now = Date.now } = {}) {
+  const cache = new Map();
+  return name => {
+    const hit = cache.get(name);
+    if (hit && (hit.path ? exists(hit.path) : now() - hit.at < REGISTRY_MISS_TTL_MS)) return hit.path;
+    const found = query(name);
+    cache.set(name, { path: found, at: now() });
+    return found;
+  };
+}
+
+const findFromRegistry = createRegistryLookup();
+
+function queryRegistry(name) {
   if (process.platform !== 'win32') return null;
   const roots = [
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
@@ -257,6 +274,7 @@ async function detectRunningTarget(preferred = 'auto', settings = {}) {
 }
 
 module.exports = {
+  createRegistryLookup,
   normalizePath,
   discoverStandalone,
   discoverIde,

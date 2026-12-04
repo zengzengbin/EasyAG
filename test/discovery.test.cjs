@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  createRegistryLookup,
   normalizePath,
   discoverStandalone,
   discoverIde,
@@ -74,4 +75,30 @@ test('desktopAdapter expose target-aware locate and detectRunningTarget', async 
   assert.equal(await adapter.running('hub'), false);
   assert.equal(await adapter.running('ide'), false);
   assert.equal(await adapter.detectRunningTarget(), null);
+});
+
+test('registry lookup is cached until the file disappears or a miss expires', () => {
+  let time = 0;
+  const installed = new Map([['Antigravity', 'C:\a\Antigravity.exe']]);
+  const files = new Set(['C:\a\Antigravity.exe']);
+  const queries = [];
+  const lookup = createRegistryLookup({
+    query: name => { queries.push(name); return installed.get(name) || null; },
+    exists: file => files.has(file),
+    now: () => time
+  });
+  for (let i = 0; i < 5; i++) assert.equal(lookup('Antigravity'), 'C:\a\Antigravity.exe');
+  for (let i = 0; i < 5; i++) assert.equal(lookup('Antigravity IDE'), null);
+  assert.deepEqual(queries, ['Antigravity', 'Antigravity IDE']);
+  // 换了安装位置：旧文件消失后立即重查。
+  files.clear();
+  files.add('D:\b\Antigravity.exe');
+  installed.set('Antigravity', 'D:\b\Antigravity.exe');
+  assert.equal(lookup('Antigravity'), 'D:\b\Antigravity.exe');
+  // 新装的 IDE 最迟 5 分钟后被发现。
+  installed.set('Antigravity IDE', 'D:\c\IDE.exe');
+  time = 4 * 60 * 1000;
+  assert.equal(lookup('Antigravity IDE'), null);
+  time = 5 * 60 * 1000;
+  assert.equal(lookup('Antigravity IDE'), 'D:\c\IDE.exe');
 });

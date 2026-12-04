@@ -7,7 +7,10 @@ let phase = 'idle';
 let settingsQueue = Promise.resolve();
 let refreshing = false;
 let stream;
-let pollTimer;
+let pollTimer = null;
+let lastPollPaused = false;
+// 原生壳隐藏窗口时页面仍报告“可见”，由外壳另行通知。
+let windowHidden = false;
 let launchPending = false;
 let cleanupPending = false;
 let activeTarget = 'hub';
@@ -1583,14 +1586,34 @@ async function init() {
       if (message.category === 'ACCOUNT' || message.quotaUpdated) void loadAccounts();
     } catch (error) { report(error); }
   };
-  pollTimer = setInterval(async () => {
-    if (refreshing) return;
-    refreshing = true;
-    refreshTimeTexts();
-    try { renderStatus(await api.status()); }
-    catch { /* EventSource and the next poll reconnect without ending the backend session. */ }
-    finally { refreshing = false; }
-  }, 3000);
+  document.addEventListener('visibilitychange', syncPolling);
+  window.addEventListener('easyag-window', event => {
+    windowHidden = Boolean(event.detail?.hidden);
+    syncPolling();
+  });
+  syncPolling();
+}
+
+async function pollStatus() {
+  if (refreshing) return;
+  refreshing = true;
+  refreshTimeTexts();
+  try { renderStatus(await api.status()); }
+  catch { /* EventSource and the next poll reconnect without ending the backend session. */ }
+  finally { refreshing = false; }
+}
+
+// 藏进托盘或最小化后不再轮询；状态变化仍由 EventSource 推送，重新显示时立刻补一次。
+function syncPolling() {
+  const paused = document.hidden || windowHidden;
+  if (paused) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  } else if (!pollTimer) {
+    if (lastPollPaused) void pollStatus();
+    pollTimer = setInterval(pollStatus, 3000);
+  }
+  lastPollPaused = paused;
 }
 
 window.addEventListener('pagehide', () => { clearInterval(pollTimer); stream?.close(); });

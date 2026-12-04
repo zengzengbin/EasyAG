@@ -3,14 +3,17 @@ use std::{
     fs, io::Write,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
 };
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// Hidden this long, the window is destroyed so WebView2 gives its memory back.
+const RECLAIM_AFTER: Duration = Duration::from_secs(180);
 
 struct Backend {
     child: Mutex<Option<Child>>,
@@ -55,19 +58,163 @@ fn stop_backend(backend: &Backend) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Geometry {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    maximized: bool,
+}
+
+/// Lifecycle of the main window, which may be destroyed while the app stays in the tray.
+#[derive(Default)]
+struct MainWindow {
+    /// Bumped on every show/hide so a stale reclaim timer does nothing.
+    generation: AtomicU64,
+    /// Destroy was requested and the Destroyed event has not arrived yet.
+    closing: AtomicBool,
+    /// A show request arrived while closing; rebuild once the old window is gone.
+    reopen: AtomicBool,
+    building: AtomicBool,
+    geometry: Mutex<Option<Geometry>>,
+    theme: Mutex<Option<tauri::Theme>>,
+}
+
 fn show_main_window(app: &tauri::AppHandle) {
+    let state = app.state::<MainWindow>();
+    state.generation.fetch_add(1, Ordering::SeqCst);
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    if state.closing.load(Ordering::SeqCst) {
+        state.reopen.store(true, Ordering::SeqCst);
+        // The Destroyed event may have fired between the two lines above.
+        if state.closing.load(Ordering::SeqCst) || !state.reopen.swap(false, Ordering::SeqCst) {
+            return;
+        }
     }
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            notify_page(&window, false);
+        }
+        None => rebuild_main_window(app),
+    }
+}
+
+/// Recreate a reclaimed window on the running backend. WebView2 deadlocks when a
+/// window is built inside an event handler, so this always uses its own thread.
+fn rebuild_main_window(app: &tauri::AppHandle) {
+    let state = app.state::<MainWindow>();
+    if state.building.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // The old label can stay registered for a moment after Destroyed.
+        for attempt in 0..20 {
+            match build_main_window(&app) {
+                Ok(()) => break,
+                Err(error) if attempt == 19 => eprintln!("Failed to rebuild main window: {error}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        app.state::<MainWindow>().building.store(false, Ordering::SeqCst);
+    });
+}
+
+fn build_main_window(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .ok_or("Missing main window config")?;
+    if let Some(port) = app.state::<Backend>().port.lock().ok().and_then(|port| *port) {
+        config.url = WebviewUrl::External(format!("http://127.0.0.1:{port}").parse()?);
+    }
+    config.visible = false;
+    let window = WebviewWindowBuilder::from_config(app, &config)?.build()?;
+    let state = app.state::<MainWindow>();
+    let geometry = state.geometry.lock().ok().and_then(|geometry| *geometry);
+    if let Some(geometry) = geometry {
+        let _ = window.set_size(geometry.size);
+        // Ignore a remembered position on a monitor that is no longer connected.
+        let on_screen = window.available_monitors().unwrap_or_default().iter().any(|monitor| {
+            let (origin, size) = (monitor.position(), monitor.size());
+            let (x, y) = (geometry.position.x + 40, geometry.position.y + 10);
+            x >= origin.x && y >= origin.y && x < origin.x + size.width as i32 && y < origin.y + size.height as i32
+        });
+        if on_screen {
+            let _ = window.set_position(geometry.position);
+        }
+        if geometry.maximized {
+            let _ = window.maximize();
+        }
+    }
+    if let Some(theme) = state.theme.lock().ok().and_then(|theme| *theme) {
+        let _ = window.set_theme(Some(theme));
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(())
+}
+
+fn schedule_reclaim(app: &tauri::AppHandle) {
+    let generation = app.state::<MainWindow>().generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(RECLAIM_AFTER);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || reclaim_main_window(&handle, generation));
+    });
+}
+
+fn reclaim_main_window(app: &tauri::AppHandle, generation: u64) {
+    let state = app.state::<MainWindow>();
+    let backend = app.state::<Backend>();
+    let ready = backend.port.lock().map(|port| port.is_some()).unwrap_or(false);
+    if state.generation.load(Ordering::SeqCst) != generation || !ready || backend.closing.load(Ordering::SeqCst) {
+        return;
+    }
+    // Without a tray icon there would be no way to bring the window back.
+    if app.tray_by_id("easyag-tray").is_none() {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else { return };
+    if window.is_visible().unwrap_or(true) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    if let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        if let Ok(mut slot) = state.geometry.lock() {
+            let previous = *slot;
+            // A maximized size must not replace the normal size it restores to.
+            *slot = Some(match (maximized, previous) {
+                (true, Some(old)) => Geometry { maximized, ..old },
+                _ => Geometry { position, size, maximized },
+            });
+        }
+    }
+    state.closing.store(true, Ordering::SeqCst);
+    if window.destroy().is_err() {
+        state.closing.store(false, Ordering::SeqCst);
+    }
+}
+
+/// WebView2 keeps reporting the page as visible after the window is hidden,
+/// so the page is told directly and can pause its status polling.
+fn notify_page(window: &tauri::WebviewWindow, hidden: bool) {
+    let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('easyag-window', {{ detail: {{ hidden: {hidden} }} }}))"));
 }
 
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
+        notify_page(&window, true);
+        schedule_reclaim(app);
     }
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -203,6 +350,9 @@ fn start_backend(app: &tauri::AppHandle) -> Result<u16, Box<dyn std::error::Erro
                                             _ => None,
                                         };
                                         let _ = window.set_theme(theme);
+                                        if let Ok(mut slot) = handle.state::<MainWindow>().theme.lock() {
+                                            *slot = theme;
+                                        }
                                     }
                                 }
                                 "exit" | "quit" => {
@@ -274,6 +424,7 @@ fn main() {
             closing: AtomicBool::new(false),
             port: Mutex::new(None),
         })
+        .manage(MainWindow::default())
         .setup(|app| {
             let _ = setup_tray(app);
             #[cfg(target_os = "macos")]
@@ -307,14 +458,31 @@ fn main() {
             if window.label() != "main" {
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                hide_main_window(window.app_handle());
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    hide_main_window(window.app_handle());
+                }
+                WindowEvent::Destroyed => {
+                    let app = window.app_handle();
+                    let state = app.state::<MainWindow>();
+                    state.closing.store(false, Ordering::SeqCst);
+                    if state.reopen.swap(false, Ordering::SeqCst) {
+                        rebuild_main_window(app);
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
         .expect("Failed to build EasyAG")
         .run(|app, event| match event {
+            // Losing the last window only means it was reclaimed; explicit exits carry a code.
+            RunEvent::ExitRequested { api, code: None, .. } => {
+                if !app.state::<Backend>().closing.load(Ordering::SeqCst) {
+                    api.prevent_exit();
+                }
+            }
             RunEvent::Exit => {
                 stop_backend(&app.state::<Backend>());
             }
