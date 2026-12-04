@@ -33,7 +33,7 @@
         <span>未运行</span>
       </div>
       <button type="button" class="tray-btn icon-only" id="themeToggleBtn" data-action="toggle-theme" title="切换浅色 / 深色外观（顶栏与面板同步变色）">
-        <span id="themeToggleText">☀️</span>
+        <span id="themeToggleText" data-icon="sun"></span>
       </button>
     </div>
   </header>
@@ -45,18 +45,18 @@
       <div class="switcher-pills" role="radiogroup" aria-label="选择启动目标">
         <button type="button" class="target-pill active" data-target="hub" id="targetHubBtn" title="启动 Antigravity 官方桌面客户端">
           <span class="pill-dot" id="hubDot"></span>
-          <span class="pill-icon">▣</span>
+          <span class="pill-icon" data-icon="monitor"></span>
           <span>桌面版</span>
         </button>
         <button type="button" class="target-pill" data-target="ide" id="targetIdeBtn" title="启动 Antigravity IDE 编辑器版（基于 VS Code）">
           <span class="pill-dot" id="ideDot"></span>
-          <span class="pill-icon">▤</span>
+          <span class="pill-icon" data-icon="code"></span>
           <span>IDE 版</span>
         </button>
       </div>
     </div>
     <button class="launch-btn" id="launchBtn" data-action="launch">
-      <span class="launch-icon" id="launchIcon">▶</span>
+      <span class="launch-icon" id="launchIcon" data-icon="play"></span>
       <span id="launchText">启动 Antigravity</span>
     </button>
   </section>
@@ -70,10 +70,10 @@
           <span class="panel-title" id="currentAccountEmail">未检测到登录</span>
         </div>
         <div class="panel-head-side">
-          <span class="account-avatar" id="currentAccountAvatar">👤</span>
+          <span class="account-avatar" id="currentAccountAvatar" data-icon="user"></span>
           <span class="panel-state" id="accountsStateBadge">读取中</span>
           <button type="button" class="collapse-btn" id="accountsCollapseBtn" data-action="toggle-collapse" data-collapse-target="accounts" aria-expanded="true" title="收起或展开账号">
-            <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+            <span class="collapse-chevron" data-icon="chevron-up"></span>
           </button>
         </div>
       </div>
@@ -98,7 +98,7 @@
         <div class="panel-head-side">
           <span class="panel-state" id="systemState">本机</span>
           <button type="button" class="collapse-btn" id="systemCollapseBtn" data-action="toggle-collapse" data-collapse-target="system" aria-expanded="false" title="展开或收起链路与界面设置">
-            <span class="collapse-label">展开</span><span class="collapse-chevron">▾</span>
+            <span class="collapse-chevron" data-icon="chevron-down"></span>
           </button>
         </div>
       </div>
@@ -198,7 +198,7 @@
         <span class="panel-state" id="tokenUsageSubBadge">读取中</span>
         <button type="button" class="clean-btn token-refresh-btn" id="refreshTokenUsageBtn" data-action="refresh-token-usage" title="重新扫描本机 Antigravity 会话轨迹日志刷新 Token 统计">刷新</button>
         <button type="button" class="collapse-btn" id="tokensCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokens" aria-expanded="false" title="展开或收起本机 Token 统计详情">
-          <span class="collapse-label">展开</span><span class="collapse-chevron">▾</span>
+          <span class="collapse-chevron" data-icon="chevron-down"></span>
         </button>
       </div>
     </div>
@@ -232,7 +232,7 @@
             <div class="token-section-side">
               <span class="token-section-meta" id="tokenModelCountMeta">点模型展开思考强度</span>
               <button type="button" class="collapse-btn token-sub-collapse-btn" id="tokenModelsCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenModels" aria-expanded="true" title="收起或展开按模型区分列表">
-                <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+                <span class="collapse-chevron" data-icon="chevron-up"></span>
               </button>
             </div>
           </div>
@@ -244,7 +244,7 @@
             <div class="token-section-side">
               <span class="token-section-meta" id="tokenDailyCountMeta">近 30 天 · 0 天</span>
               <button type="button" class="collapse-btn token-sub-collapse-btn" id="tokenDailyCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenDaily" aria-expanded="true" title="收起或展开按天汇总列表">
-                <span class="collapse-label">收起</span><span class="collapse-chevron">▴</span>
+                <span class="collapse-chevron" data-icon="chevron-up"></span>
               </button>
             </div>
           </div>
@@ -254,7 +254,7 @@
       <div class="token-foot-bar">
         <div class="token-foot-note">口径说明：采用本地持久化累加账本，清理或删除 brain 目录不影响累计与模型统计（按天汇总展示近 30 天）；按设备汇总所有登录账号用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
         <button type="button" class="collapse-btn token-bottom-collapse-btn" id="tokensBottomCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokens" title="收起本机 Token 统计面板">
-          <span>收起面板</span><span class="collapse-chevron">▴</span>
+          <span>收起面板</span><span class="collapse-chevron" data-icon="chevron-up"></span>
         </button>
       </div>
     </div>
@@ -272,7 +272,7 @@
         <button type="button" class="clean-btn" data-action="copy-logs">复制</button>
         <button type="button" class="clean-btn" data-action="clear-logs">清空</button>
         <button type="button" class="collapse-btn" id="logsCollapseBtn" data-action="toggle-collapse" data-collapse-target="logs" aria-expanded="false" title="展开或收起运行日志">
-          <span class="collapse-label">展开</span><span class="collapse-chevron">▾</span>
+          <span class="collapse-chevron" data-icon="chevron-down"></span>
         </button>
       </div>
     </div>
@@ -290,7 +290,7 @@
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTargetTitle">
       <div class="modal-head">
         <div class="modal-title">
-          <span class="modal-icon">⚠️</span>
+          <span class="modal-icon" data-icon="alert"></span>
           <span id="modalTargetTitle">未找到可执行程序</span>
         </div>
         <button type="button" class="modal-close-btn" id="modalCloseBtn" aria-label="关闭">×</button>
@@ -299,10 +299,10 @@
         <p class="modal-desc" id="pathTipText">未在默认路径检测到程序。如安装在非 C 盘，请点击“浏览”指定 .exe 文件路径：</p>
         <div class="modal-input-row">
           <input type="text" id="customPathInput" placeholder="输入或浏览选择 .exe 完整路径" spellcheck="false">
-          <button type="button" class="btn-path-action btn-browse" id="browseExeBtn" title="打开 Windows 文件选择器选择可执行文件">📂 浏览</button>
+          <button type="button" class="btn-path-action btn-browse" id="browseExeBtn" title="打开 Windows 文件选择器选择可执行文件"><span data-icon="folder"></span>浏览</button>
         </div>
         <div class="modal-error-tip" id="pathEditTip" style="display: none;">
-          <span id="pathTipIcon">❌</span>
+          <span id="pathTipIcon" data-icon="alert"></span>
           <span id="pathErrorText">指定的文件路径不存在</span>
         </div>
       </div>

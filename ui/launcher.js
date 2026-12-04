@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { openDialog, confirmDialog, openMenu, closeMenu, toast, setupDialogs } from './dialog.js';
+import { icon, setIcon, hydrateIcons } from './icons.js';
 
 const element = id => document.getElementById(id);
 const consoleBox = element('consoleBox');
@@ -33,12 +34,12 @@ const predictiveState = {
 };
 const logKeys = new Set();
 const COLLAPSE_PANELS = {
-  accounts: { cardId: 'accountsCard', btnId: 'accountsCollapseBtn' },
-  system: { cardId: 'systemCard', btnId: 'systemCollapseBtn' },
-  tokens: { cardId: 'tokenUsageCard', btnId: 'tokensCollapseBtn' },
-  tokenModels: { cardId: 'tokenModelsSection', btnId: 'tokenModelsCollapseBtn' },
-  tokenDaily: { cardId: 'tokenDailySection', btnId: 'tokenDailyCollapseBtn' },
-  logs: { cardId: 'advancedPanel', btnId: 'logsCollapseBtn' }
+  accounts: { cardId: 'accountsCard', btnId: 'accountsCollapseBtn', label: '账号' },
+  system: { cardId: 'systemCard', btnId: 'systemCollapseBtn', label: '链路与界面' },
+  tokens: { cardId: 'tokenUsageCard', btnId: 'tokensCollapseBtn', label: 'Token 统计' },
+  tokenModels: { cardId: 'tokenModelsSection', btnId: 'tokenModelsCollapseBtn', label: '按模型区分' },
+  tokenDaily: { cardId: 'tokenDailySection', btnId: 'tokenDailyCollapseBtn', label: '按天汇总' },
+  logs: { cardId: 'advancedPanel', btnId: 'logsCollapseBtn', label: '运行日志' }
 };
 // 每次打开均回到清爽默认态：仅账号矩阵展开，链路与界面 / Token 统计 / 运行日志默认收起；Token 内部两子栏默认展开并可单独收起。
 const collapsedState = { accounts: false, system: true, tokens: true, tokenModels: false, tokenDaily: false, logs: true };
@@ -62,10 +63,9 @@ function applyCollapseState(key) {
   card?.classList.toggle('is-collapsed', isCollapsed);
   if (btn) {
     btn.setAttribute('aria-expanded', String(!isCollapsed));
-    const label = btn.querySelector('.collapse-label');
-    const chevron = btn.querySelector('.collapse-chevron');
-    if (label) label.textContent = isCollapsed ? '展开' : '收起';
-    if (chevron) chevron.textContent = isCollapsed ? '▾' : '▴';
+    btn.title = `${isCollapsed ? '展开' : '收起'}${cfg.label}`;
+    btn.setAttribute('aria-label', btn.title);
+    setIcon(btn.querySelector('.collapse-chevron'), isCollapsed ? 'chevron-down' : 'chevron-up');
   }
   syncDashboardGridMode();
 }
@@ -106,11 +106,11 @@ function toggleModelEfforts(control) {
   group.classList.toggle('is-collapsed', !expanded);
   control.setAttribute('aria-expanded', String(expanded));
   const chevron = control.querySelector('.token-model-chevron');
-  if (chevron) chevron.textContent = expanded ? '▾' : '▸';
+  setIcon(chevron, expanded ? 'chevron-down' : 'chevron-right');
   const badge = control.querySelector('.token-effort-count');
   if (badge) {
     const count = badge.dataset.effortCount || '';
-    badge.textContent = expanded ? '收起 ▴' : `${count} 挡 ▾`;
+    badge.textContent = expanded ? '收起' : `${count} 挡`;
   }
 }
 
@@ -202,7 +202,7 @@ function renderPhase(next, targetName = activeTargetName) {
   const isMissing = !currentObj.exists && next === 'idle';
 
   if (isMissing) {
-    element('launchIcon').textContent = '⚠️';
+    setIcon(element('launchIcon'), 'alert');
     element('launchText').textContent = `请先配置 ${targetName} 路径`;
     button.style.background = 'var(--surface-subtle)';
     button.style.color = 'var(--text-dark)';
@@ -210,7 +210,7 @@ function renderPhase(next, targetName = activeTargetName) {
   }
 
   button.style.color = '';
-  element('launchIcon').textContent = busy ? '◌' : next === 'running' ? '●' : next === 'error' ? '↻' : '🚀';
+  setIcon(element('launchIcon'), busy ? 'loader' : next === 'running' ? 'dot' : next === 'error' ? 'retry' : 'play');
   element('launchText').textContent = {
     preparing: proxyEnabled ? '正在准备代理环境…' : '正在准备启动环境…',
     launching: `正在启动 ${targetName}…`,
@@ -526,7 +526,7 @@ function applyTheme(theme, save = false) {
   }
   const btn = element('themeToggleBtn');
   const label = element('themeToggleText');
-  if (label) label.textContent = theme === 'dark' ? '🌙' : '☀️';
+  setIcon(label, theme === 'dark' ? 'moon' : 'sun');
   if (btn) btn.title = theme === 'dark' ? '当前外观: 深色 (点击切换浅色)' : '当前外观: 浅色 (点击切换深色)';
 }
 
@@ -795,7 +795,8 @@ function buildAccountRow(account) {
     switchBtn.addEventListener('click', () => switchAccount(account.id, account.email, accountAlias(account)));
     group.appendChild(switchBtn);
   }
-  const moreBtn = node('button', 'account-btn account-more', '⋯');
+  const moreBtn = node('button', 'account-btn account-more');
+  moreBtn.appendChild(icon('more'));
   moreBtn.type = 'button';
   moreBtn.title = '更多操作';
   moreBtn.setAttribute('aria-label', `${label} 的更多操作`);
@@ -839,7 +840,7 @@ function renderAccounts(state) {
   } else {
     emailEl.textContent = '未检测到登录（请先启动并登录 Antigravity）';
     emailEl.title = '';
-    avatar.textContent = '👤';
+    setIcon(avatar, 'user');
     badge.textContent = '未登录';
     badge.style.color = 'var(--text-dark)';
   }
@@ -1121,9 +1122,9 @@ async function testPredictiveConnection() {
     const reasoningEffort = element('predictiveEffortSelect') ? element('predictiveEffortSelect').value : predictiveState.reasoningEffort;
     const apiKey = element('predictiveKeyInput').value.trim();
     const res = await api.testPredictive({ baseUrl, model, reasoningEffort, ...(apiKey ? { apiKey } : {}) });
-    setPredictiveTip(`✓ 连接成功 (${res.latencyMs}ms) · 预测示例：「${res.sample}」`, true);
+    setPredictiveTip(`连接成功 (${res.latencyMs}ms) · 预测示例：「${res.sample}」`, true);
   } catch (error) {
-    setPredictiveTip(`✗ ${error.message || '连接测试失败'}`, false);
+    setPredictiveTip(`${error.message || '连接测试失败'}`, false);
   } finally {
     predictiveBusy = false;
     if (testBtn) testBtn.disabled = false;
@@ -1152,7 +1153,7 @@ async function savePredictiveConfig() {
     predictiveBusy = false;
     dismissPredictiveModal();
   } catch (error) {
-    setPredictiveTip(`✗ ${error.message || '保存失败'}`, false);
+    setPredictiveTip(`${error.message || '保存失败'}`, false);
   } finally {
     predictiveBusy = false;
     if (saveBtn) saveBtn.disabled = false;
@@ -1168,7 +1169,7 @@ async function clearPredictiveKey() {
     syncPredictiveKeyInputUi();
     setPredictiveTip('已清空本机保存的 API Key', true);
   } catch (error) {
-    setPredictiveTip(`✗ ${error.message || '清空失败'}`, false);
+    setPredictiveTip(`${error.message || '清空失败'}`, false);
   } finally {
     predictiveBusy = false;
   }
@@ -1267,7 +1268,7 @@ function renderTokenUsage(data = {}) {
         headLeft.className = 'token-model-head-left';
         const chevron = document.createElement('span');
         chevron.className = 'token-model-chevron';
-        chevron.textContent = isExpanded ? '▾' : '▸';
+        setIcon(chevron, isExpanded ? 'chevron-down' : 'chevron-right');
         const name = document.createElement('span');
         name.className = 'token-row-name';
         name.textContent = item.label || item.model || '未知模型';
@@ -1276,7 +1277,7 @@ function renderTokenUsage(data = {}) {
           const countBadge = document.createElement('span');
           countBadge.className = 'token-effort-count';
           countBadge.dataset.effortCount = String(efforts.length);
-          countBadge.textContent = isExpanded ? '收起 ▴' : `${efforts.length} 挡 ▾`;
+          countBadge.textContent = isExpanded ? '收起' : `${efforts.length} 挡`;
           headLeft.appendChild(countBadge);
         }
 
@@ -1565,6 +1566,7 @@ for (const id of ['proxyPortInput', 'proxyToggle', 'i18nToggle', 'contextMonitor
 }
 
 async function init() {
+  hydrateIcons();
   setupDialogs();
   applyTheme(currentTheme());
   initCollapsedState();

@@ -53,7 +53,7 @@ async function main() {
   const server = http.createServer(async (req, res) => {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (!route.startsWith('/api/')) {
-      const files = { '/': 'index.html', '/ui/launcher.js': 'ui/launcher.js', '/ui/api.js': 'ui/api.js', '/ui/dialog.js': 'ui/dialog.js', '/ui/launcher.css': 'ui/launcher.css' };
+      const files = { '/': 'index.html', '/ui/launcher.js': 'ui/launcher.js', '/ui/api.js': 'ui/api.js', '/ui/dialog.js': 'ui/dialog.js', '/ui/icons.js': 'ui/icons.js', '/ui/launcher.css': 'ui/launcher.css' };
       if (!files[route]) { res.writeHead(404); res.end(); return; }
       res.setHeader('Content-Type', route.endsWith('.js') ? 'text/javascript' : route.endsWith('.css') ? 'text/css' : 'text/html; charset=utf-8');
       res.end(fs.readFileSync(path.join(root, files[route])));

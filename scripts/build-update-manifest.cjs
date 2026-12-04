@@ -53,6 +53,7 @@ const runtimeFiles = [
   'desktop/host.js',
   'ui/api.js',
   'ui/dialog.js',
+  'ui/icons.js',
   'ui/launcher.css',
   'ui/launcher.js'
 ];
