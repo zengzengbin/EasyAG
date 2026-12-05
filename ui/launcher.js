@@ -25,6 +25,18 @@ let autoArchiveBusy = false;
 let autoArchiveDirtyUntil = 0;
 let autoArchiveLastAt = 0;
 let autoArchiveLastCount = 0;
+const archiveCleanupState = {
+  open: false,
+  loading: false,
+  deleting: false,
+  items: [],
+  totalBytes: 0,
+  orphanBrains: [],
+  orphanTotalBytes: 0,
+  selectedIds: new Set(),
+  includeOrphans: false,
+  error: ''
+};
 const predictiveState = {
   baseUrl: 'https://apihub.agnes-ai.com/v1',
   model: 'agnes-3.0-flash',
@@ -352,7 +364,291 @@ function renderAutoArchiveUi(status = null) {
     runBtn.textContent = autoArchiveBusy ? '整理中…' : '立即整理';
     runBtn.disabled = autoArchiveBusy || autoArchiveDays <= 0 || !clientRunningState;
   }
+  const cleanupBtn = element('openArchiveCleanupBtn');
+  if (cleanupBtn) {
+    cleanupBtn.disabled = archiveCleanupState.deleting || !clientRunningState;
+  }
   updateSystemSummaryUi();
+}
+
+function formatByteSize(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function showArchiveCleanupTip(message = '') {
+  const tip = element('archiveCleanupTip');
+  if (!tip) return;
+  if (!message) {
+    tip.style.display = 'none';
+    tip.textContent = '';
+    return;
+  }
+  tip.style.display = 'flex';
+  tip.textContent = message;
+}
+
+function archiveCleanupSelectedStats() {
+  let convCount = 0;
+  let childCount = 0;
+  let bytes = 0;
+  for (const item of archiveCleanupState.items) {
+    if (!item.protected && archiveCleanupState.selectedIds.has(item.id)) {
+      convCount++;
+      childCount += Number(item.childCount) || 0;
+      bytes += Number(item.totalBytes) || 0;
+    }
+  }
+  const orphanCount = archiveCleanupState.includeOrphans ? archiveCleanupState.orphanBrains.length : 0;
+  if (orphanCount > 0) bytes += Number(archiveCleanupState.orphanTotalBytes) || 0;
+  return { convCount, childCount, orphanCount, bytes };
+}
+
+function syncArchiveCleanupControls() {
+  const selectable = archiveCleanupState.items.filter(item => !item.protected);
+  const selectedSelectable = selectable.filter(item => archiveCleanupState.selectedIds.has(item.id));
+  const selectAll = element('archiveCleanupSelectAll');
+  if (selectAll) {
+    selectAll.disabled = archiveCleanupState.loading || archiveCleanupState.deleting || selectable.length === 0;
+    selectAll.checked = selectable.length > 0 && selectedSelectable.length === selectable.length;
+    selectAll.indeterminate = selectedSelectable.length > 0 && selectedSelectable.length < selectable.length;
+  }
+  const refreshBtn = element('archiveCleanupRefreshBtn');
+  if (refreshBtn) refreshBtn.disabled = archiveCleanupState.loading || archiveCleanupState.deleting;
+  const cancelBtn = element('archiveCleanupCancelBtn');
+  if (cancelBtn) cancelBtn.disabled = archiveCleanupState.deleting;
+
+  const summary = element('archiveCleanupSummary');
+  if (summary) {
+    if (archiveCleanupState.loading) {
+      summary.textContent = '扫描中…';
+    } else {
+      const grandBytes = (Number(archiveCleanupState.totalBytes) || 0) + (Number(archiveCleanupState.orphanTotalBytes) || 0);
+      summary.textContent = `${archiveCleanupState.items.length} 个归档 · 共 ${formatByteSize(grandBytes)}`;
+    }
+  }
+
+  const { convCount, childCount, orphanCount, bytes } = archiveCleanupSelectedStats();
+  const meta = element('archiveCleanupSelectedMeta');
+  if (meta) {
+    if (convCount === 0 && orphanCount === 0) {
+      meta.textContent = '未选择任何项';
+    } else {
+      const parts = [];
+      if (convCount > 0) parts.push(`${convCount} 会话${childCount > 0 ? `+${childCount}子` : ''}`);
+      if (orphanCount > 0) parts.push(`${orphanCount} 孤儿`);
+      meta.textContent = `已选 ${parts.join(' · ')}`;
+    }
+  }
+
+  const deleteBtn = element('archiveCleanupDeleteBtn');
+  if (deleteBtn) {
+    const hasSelection = convCount > 0 || orphanCount > 0;
+    deleteBtn.disabled = archiveCleanupState.loading || archiveCleanupState.deleting || !hasSelection;
+    deleteBtn.textContent = archiveCleanupState.deleting
+      ? '彻底清理中…'
+      : (hasSelection ? `彻底删除所选（${formatByteSize(bytes)}）` : '彻底删除所选');
+  }
+}
+
+function renderArchiveCleanupModal() {
+  const list = element('archiveCleanupList');
+  const orphanBox = element('archiveCleanupOrphanBox');
+  if (!list || !orphanBox) return;
+
+  showArchiveCleanupTip(archiveCleanupState.error);
+  list.replaceChildren();
+
+  if (archiveCleanupState.loading) {
+    list.appendChild(node('div', 'archive-cleanup-empty', '正在扫描已归档会话与本地占用…'));
+    orphanBox.style.display = 'none';
+    orphanBox.replaceChildren();
+    syncArchiveCleanupControls();
+    return;
+  }
+
+  if (!archiveCleanupState.items.length) {
+    const emptyText = archiveCleanupState.orphanBrains.length > 0
+      ? '当前没有已归档会话（下方检测到可清理的孤儿产物目录）'
+      : '当前没有已归档会话，也未发现孤儿产物目录';
+    list.appendChild(node('div', 'archive-cleanup-empty', emptyText));
+  } else {
+    for (const item of archiveCleanupState.items) {
+      const checked = !item.protected && archiveCleanupState.selectedIds.has(item.id);
+      const row = document.createElement('label');
+      row.className = 'archive-cleanup-item'
+        + (item.protected ? ' is-protected' : '')
+        + (checked ? ' is-selected' : '');
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'archive-cleanup-check';
+      cb.dataset.cid = item.id;
+      cb.checked = checked;
+      cb.disabled = Boolean(item.protected || archiveCleanupState.deleting);
+      cb.addEventListener('change', () => {
+        if (cb.checked) archiveCleanupState.selectedIds.add(item.id);
+        else archiveCleanupState.selectedIds.delete(item.id);
+        row.classList.toggle('is-selected', cb.checked);
+        syncArchiveCleanupControls();
+      });
+
+      const main = node('div', 'archive-cleanup-item-main');
+      const titleEl = node('span', 'archive-cleanup-item-title', item.title || item.id);
+      titleEl.title = item.title || item.id;
+
+      const metaEl = node('div', 'archive-cleanup-item-meta');
+      const age = item.updatedAt ? ageText(item.updatedAt) : '';
+      if (age) metaEl.appendChild(node('span', '', age));
+      if (item.childCount > 0) metaEl.appendChild(node('span', '', `含 ${item.childCount} 个子会话`));
+      if (item.protected && item.protectedReason) {
+        metaEl.appendChild(node('span', 'archive-cleanup-protect-tag', item.protectedReason));
+      }
+      main.append(titleEl, metaEl);
+
+      const sizeEl = node('span', 'archive-cleanup-size', formatByteSize(item.totalBytes));
+      sizeEl.title = `对话轨迹库 ${formatByteSize(item.dbBytes)} + brain 产物目录 ${formatByteSize(item.brainBytes)}`;
+
+      row.append(cb, main, sizeEl);
+      list.appendChild(row);
+    }
+  }
+
+  orphanBox.replaceChildren();
+  if (archiveCleanupState.orphanBrains.length > 0) {
+    orphanBox.style.display = 'grid';
+    orphanBox.className = 'archive-cleanup-orphan' + (archiveCleanupState.includeOrphans ? ' is-selected' : '');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.id = 'archiveCleanupOrphanCheck';
+    cb.checked = archiveCleanupState.includeOrphans;
+    cb.disabled = archiveCleanupState.deleting;
+    cb.addEventListener('change', () => {
+      archiveCleanupState.includeOrphans = cb.checked;
+      orphanBox.classList.toggle('is-selected', cb.checked);
+      syncArchiveCleanupControls();
+    });
+
+    const main = node('div', 'archive-cleanup-item-main');
+    const titleEl = node('span', 'archive-cleanup-item-title', `同时清理孤儿产物目录（${archiveCleanupState.orphanBrains.length} 个）`);
+    const subEl = node('div', 'archive-cleanup-item-meta', '已无对应会话记录的残留 brain 目录，可安全释放');
+    main.append(titleEl, subEl);
+
+    const sizeEl = node('span', 'archive-cleanup-size', formatByteSize(archiveCleanupState.orphanTotalBytes));
+    const preview = archiveCleanupState.orphanBrains.slice(0, 5)
+      .map(o => `${o.id.slice(0, 8)} (${formatByteSize(o.sizeBytes)})`).join('\n');
+    orphanBox.title = preview;
+
+    orphanBox.append(cb, main, sizeEl);
+  } else {
+    orphanBox.style.display = 'none';
+  }
+
+  syncArchiveCleanupControls();
+}
+
+async function refreshArchiveCleanupList() {
+  if (archiveCleanupState.loading || archiveCleanupState.deleting) return;
+  archiveCleanupState.loading = true;
+  archiveCleanupState.error = '';
+  renderArchiveCleanupModal();
+  try {
+    const res = await api.listArchivedCleanup();
+    archiveCleanupState.items = Array.isArray(res?.items) ? res.items : [];
+    archiveCleanupState.totalBytes = Number(res?.totalBytes) || 0;
+    archiveCleanupState.orphanBrains = Array.isArray(res?.orphanBrains) ? res.orphanBrains : [];
+    archiveCleanupState.orphanTotalBytes = Number(res?.orphanTotalBytes) || 0;
+    const validIds = new Set(archiveCleanupState.items.filter(i => !i.protected).map(i => i.id));
+    for (const id of [...archiveCleanupState.selectedIds]) {
+      if (!validIds.has(id)) archiveCleanupState.selectedIds.delete(id);
+    }
+    if (!archiveCleanupState.orphanBrains.length) archiveCleanupState.includeOrphans = false;
+  } catch (error) {
+    archiveCleanupState.error = error.message || '扫描已归档会话失败';
+  } finally {
+    archiveCleanupState.loading = false;
+    renderArchiveCleanupModal();
+  }
+}
+
+function openArchiveCleanupModal() {
+  if (!clientRunningState) {
+    toast('请先启动 Antigravity 并等待连接就绪', 'error');
+    return;
+  }
+  archiveCleanupState.open = true;
+  archiveCleanupState.selectedIds.clear();
+  archiveCleanupState.includeOrphans = false;
+  archiveCleanupState.error = '';
+  const modal = element('archiveCleanupModal');
+  if (modal) modal.style.display = 'flex';
+  void refreshArchiveCleanupList();
+}
+
+function dismissArchiveCleanupModal() {
+  if (archiveCleanupState.deleting) return;
+  archiveCleanupState.open = false;
+  const modal = element('archiveCleanupModal');
+  if (modal) modal.style.display = 'none';
+}
+
+async function confirmArchiveCleanupDelete() {
+  if (archiveCleanupState.loading || archiveCleanupState.deleting) return;
+  const { convCount, childCount, orphanCount, bytes } = archiveCleanupSelectedStats();
+  if (convCount === 0 && orphanCount === 0) return;
+
+  const parts = [];
+  if (convCount > 0) parts.push(`${convCount} 个已归档会话${childCount > 0 ? `（含 ${childCount} 个子会话）` : ''}`);
+  if (orphanCount > 0) parts.push(`${orphanCount} 个孤儿产物目录`);
+  const confirmed = await confirmDialog({
+    title: '确认彻底删除？',
+    message: `将永久删除 ${parts.join('和 ')}，预计释放约 ${formatByteSize(bytes)} 本地磁盘空间。删除后无法恢复（历史 Token 统计仍会保留）。`,
+    confirmText: '确认彻底删除',
+    danger: true
+  });
+  if (!confirmed) return;
+
+  const conversationIds = archiveCleanupState.items
+    .filter(item => !item.protected && archiveCleanupState.selectedIds.has(item.id))
+    .map(item => item.id);
+  const orphanBrainIds = archiveCleanupState.includeOrphans
+    ? archiveCleanupState.orphanBrains.map(item => item.id)
+    : [];
+
+  archiveCleanupState.deleting = true;
+  archiveCleanupState.error = '';
+  renderAutoArchiveUi();
+  renderArchiveCleanupModal();
+  try {
+    const res = await api.deleteArchivedCleanup({ conversationIds, orphanBrainIds });
+    archiveCleanupState.selectedIds.clear();
+    archiveCleanupState.includeOrphans = false;
+    const freedText = formatByteSize(res?.freedBytes || 0);
+    const doneParts = [];
+    if (res?.deletedConversations > 0) {
+      doneParts.push(`${res.deletedConversations} 个会话${res.deletedChildren > 0 ? `（含 ${res.deletedChildren} 个子会话）` : ''}`);
+    }
+    if (res?.deletedOrphans > 0) doneParts.push(`${res.deletedOrphans} 个孤儿目录`);
+    const summary = `已彻底清理 ${doneParts.join('、') || '所选项'}，释放 ${freedText}`;
+    if (res?.partial || (Array.isArray(res?.warnings) && res.warnings.length > 0)) {
+      const extra = res?.failed?.length ? `（另有 ${res.failed.length} 项未删除）` : '（部分文件存在占用提示，详见日志）';
+      toast(`${summary}${extra}`, 'warn');
+    } else {
+      toast(summary, 'ok');
+    }
+    archiveCleanupState.deleting = false;
+    renderAutoArchiveUi();
+    await refreshArchiveCleanupList();
+  } catch (error) {
+    archiveCleanupState.error = error.message || '清理失败';
+    report(error);
+    archiveCleanupState.deleting = false;
+    renderAutoArchiveUi();
+    renderArchiveCleanupModal();
+  }
 }
 
 async function runAutoArchiveNow() {
@@ -1469,6 +1765,10 @@ const actions = {
   'refresh-quota': refreshQuota,
   'refresh-token-usage': refreshTokenUsage,
   'run-auto-archive': runAutoArchiveNow,
+  'open-archive-cleanup': openArchiveCleanupModal,
+  'dismiss-archive-cleanup': dismissArchiveCleanupModal,
+  'refresh-archive-cleanup': refreshArchiveCleanupList,
+  'confirm-archive-cleanup': confirmArchiveCleanupDelete,
   'open-predictive-modal': openPredictiveModal,
   'dismiss-predictive': dismissPredictiveModal,
   'test-predictive': testPredictiveConnection,
@@ -1534,13 +1834,36 @@ element('pathModal')?.addEventListener('click', event => {
   if (event.target === element('pathModal')) dismissPathModal();
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissProxyModal(); dismissAccountModal(); dismissPredictiveModal(); }
+  if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissProxyModal(); dismissAccountModal(); dismissPredictiveModal(); dismissArchiveCleanupModal(); }
 });
 element('accountModal')?.addEventListener('click', event => {
   if (event.target === element('accountModal')) dismissAccountModal();
 });
 element('predictiveModal')?.addEventListener('click', event => {
   if (event.target === element('predictiveModal')) dismissPredictiveModal();
+});
+element('archiveCleanupModal')?.addEventListener('click', event => {
+  if (event.target === element('archiveCleanupModal')) dismissArchiveCleanupModal();
+});
+element('archiveCleanupSelectAll')?.addEventListener('change', event => {
+  const checked = Boolean(event.target.checked);
+  archiveCleanupState.selectedIds.clear();
+  if (checked) {
+    for (const item of archiveCleanupState.items) {
+      if (!item.protected) archiveCleanupState.selectedIds.add(item.id);
+    }
+  }
+  renderArchiveCleanupModal();
+});
+element('archiveCleanupOrphanBox')?.addEventListener('click', event => {
+  if (archiveCleanupState.deleting) return;
+  if (event.target?.tagName === 'INPUT') return;
+  const cb = element('archiveCleanupOrphanCheck');
+  if (!cb || cb.disabled) return;
+  cb.checked = !cb.checked;
+  archiveCleanupState.includeOrphans = cb.checked;
+  element('archiveCleanupOrphanBox')?.classList.toggle('is-selected', cb.checked);
+  syncArchiveCleanupControls();
 });
 
 element('browseExeBtn')?.addEventListener('click', browseTargetExe);

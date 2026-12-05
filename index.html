@@ -180,6 +180,7 @@
               <button type="button" class="quick-tag archive-day-tag" data-archive-days="14" aria-pressed="false" title="自动软归档超过 14 天未活跃的会话（可在 AG 已归档筛选中恢复）">14天</button>
               <button type="button" class="quick-tag archive-day-tag" data-archive-days="30" aria-pressed="false" title="自动软归档超过 30 天未活跃的会话（可在 AG 已归档筛选中恢复）">30天</button>
               <button type="button" class="quick-tag config-tag" id="runAutoArchiveBtn" data-action="run-auto-archive" title="立即按当前所选天数扫描并软归档一次闲置会话（需 AG 已启动连接）" disabled>立即整理</button>
+              <button type="button" class="quick-tag config-tag" id="openArchiveCleanupBtn" data-action="open-archive-cleanup" title="查看已归档会话占用并勾选彻底删除（连带清理子会话与产物目录，需 AG 已启动连接）" disabled>清理已归档</button>
             </div>
           </div>
         </div>
@@ -406,6 +407,37 @@
         <div class="modal-foot-right">
           <button type="button" class="btn-modal-cancel" data-action="dismiss-predictive" id="cancelPredictiveBtn">取消</button>
           <button type="button" class="btn-path-action btn-save" data-action="save-predictive" id="savePredictiveBtn">保存配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-backdrop" id="archiveCleanupModal" style="display:none;">
+    <div class="modal-card archive-cleanup-card" role="dialog" aria-modal="true" aria-labelledby="archiveCleanupModalTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="archiveCleanupModalTitle">清理已归档会话</div>
+        <button type="button" class="modal-close-btn" data-action="dismiss-archive-cleanup" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body archive-cleanup-body">
+        <div class="archive-cleanup-toolbar">
+          <label class="archive-cleanup-select-all">
+            <input type="checkbox" id="archiveCleanupSelectAll">
+            <span>全选已归档</span>
+          </label>
+          <div class="archive-cleanup-toolbar-right">
+            <span class="archive-cleanup-summary" id="archiveCleanupSummary">加载中…</span>
+            <button type="button" class="clean-btn" id="archiveCleanupRefreshBtn" data-action="refresh-archive-cleanup" title="重新扫描已归档会话与磁盘占用">刷新</button>
+          </div>
+        </div>
+        <div class="archive-cleanup-list" id="archiveCleanupList"></div>
+        <div class="archive-cleanup-orphan" id="archiveCleanupOrphanBox" style="display:none;"></div>
+        <div class="modal-error-tip" id="archiveCleanupTip" style="display:none;"></div>
+        <p class="archive-cleanup-note">删除将连带清理所选会话的子会话、对话轨迹库与 brain 产物目录，操作不可恢复；历史 Token 统计已独立持久化，不受影响。</p>
+      </div>
+      <div class="modal-foot">
+        <span class="archive-cleanup-selected-meta" id="archiveCleanupSelectedMeta">未选择任何项</span>
+        <div class="modal-foot-right">
+          <button type="button" class="btn-modal-cancel" data-action="dismiss-archive-cleanup" id="archiveCleanupCancelBtn">取消</button>
+          <button type="button" class="btn-path-action btn-save archive-cleanup-delete-btn" data-action="confirm-archive-cleanup" id="archiveCleanupDeleteBtn" disabled>彻底删除所选</button>
         </div>
       </div>
     </div>

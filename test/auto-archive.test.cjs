@@ -52,7 +52,6 @@ test('LanguageService listConversations and archiveConversation strictly enforce
 
   await ls.archiveConversation('11111111-1111-1111-1111-111111111111');
   await assert.rejects(() => ls.archiveConversation('not-a-guid'), /无效的对话 ID/);
-  await assert.rejects(() => ls.conversationCall('DeleteConversation', { conversationId: '11111111-1111-1111-1111-111111111111' }), /不支持的会话接口/);
   await assert.rejects(() => ls.conversationCall('CreateConversation', {}), /不支持的会话接口/);
 
   const listReq = requests.find(r => r.path === '/product.v1.ConversationService/ListConversations');

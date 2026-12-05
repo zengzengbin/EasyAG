@@ -40,5 +40,7 @@ export const api = {
   testPredictive: body => request('/api/predictive/test', { body, method: 'POST', timeoutMs: 20000 }),
   tokenUsage: () => request('/api/token-usage', { timeoutMs: 20000 }),
   refreshTokenUsage: (force = false) => request('/api/token-usage/refresh', { body: { force }, method: 'POST', timeoutMs: 30000 }),
-  runAutoArchive: days => request('/api/auto-archive/run', { body: days !== undefined ? { days } : {}, method: 'POST', timeoutMs: 30000 })
+  runAutoArchive: days => request('/api/auto-archive/run', { body: days !== undefined ? { days } : {}, method: 'POST', timeoutMs: 30000 }),
+  listArchivedCleanup: () => request('/api/archive-cleanup/list', { timeoutMs: 50000 }),
+  deleteArchivedCleanup: body => request('/api/archive-cleanup/delete', { body, method: 'POST', timeoutMs: 120000 })
 };

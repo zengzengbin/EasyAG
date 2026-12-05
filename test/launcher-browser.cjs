@@ -50,6 +50,39 @@ async function main() {
     ],
     errors: []
   };
+  const archiveCleanupMock = {
+    items: [
+      {
+        id: '11111111-1111-1111-1111-111111111111',
+        title: '归档大对话',
+        updatedAt: new Date(Date.now() - 10 * 86400000).toISOString(),
+        childCount: 2,
+        dbBytes: 20 * 1024 * 1024,
+        brainBytes: 20 * 1024 * 1024,
+        totalBytes: 40 * 1024 * 1024,
+        protected: false,
+        protectedReason: ''
+      },
+      {
+        id: '22222222-2222-2222-2222-222222222222',
+        title: '置顶保护归档',
+        updatedAt: new Date(Date.now() - 20 * 86400000).toISOString(),
+        childCount: 0,
+        dbBytes: 5 * 1024 * 1024,
+        brainBytes: 3 * 1024 * 1024,
+        totalBytes: 8 * 1024 * 1024,
+        protected: true,
+        protectedReason: '已置顶'
+      }
+    ],
+    orphans: [
+      {
+        id: '99999999-9999-9999-9999-999999999999',
+        sizeBytes: 20 * 1024 * 1024,
+        updatedAt: new Date(Date.now() - 15 * 86400000).toISOString()
+      }
+    ]
+  };
   const server = http.createServer(async (req, res) => {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (!route.startsWith('/api/')) {
@@ -76,6 +109,43 @@ async function main() {
       status.autoArchiveLastAt = Date.now();
       status.autoArchiveLastCount = 3;
       result = { ok: true, days: input.days || status.autoArchiveDays, scanned: 15, archived: 3, protectedCount: 2, failed: 0 };
+    }
+    if (route === '/api/archive-cleanup/list') {
+      result = {
+        ok: true,
+        items: archiveCleanupMock.items,
+        totalBytes: archiveCleanupMock.items.reduce((s, i) => s + i.totalBytes, 0),
+        orphanBrains: archiveCleanupMock.orphans,
+        orphanTotalBytes: archiveCleanupMock.orphans.reduce((s, i) => s + i.sizeBytes, 0),
+        scannedAt: Date.now()
+      };
+    }
+    if (route === '/api/archive-cleanup/delete') {
+      const removedConvs = new Set(input.conversationIds || []);
+      const removedOrphans = new Set(input.orphanBrainIds || []);
+      let freed = 0;
+      let deletedChildren = 0;
+      archiveCleanupMock.items = archiveCleanupMock.items.filter(item => {
+        if (!removedConvs.has(item.id)) return true;
+        freed += item.totalBytes;
+        deletedChildren += item.childCount;
+        return false;
+      });
+      archiveCleanupMock.orphans = archiveCleanupMock.orphans.filter(item => {
+        if (!removedOrphans.has(item.id)) return true;
+        freed += item.sizeBytes;
+        return false;
+      });
+      result = {
+        ok: true,
+        partial: false,
+        deletedConversations: removedConvs.size,
+        deletedChildren,
+        deletedOrphans: removedOrphans.size,
+        freedBytes: freed,
+        failed: [],
+        warnings: []
+      };
     }
     if (route === '/api/predictive/config') {
       if (input.baseUrl) status.predictiveBaseUrl = input.baseUrl;
@@ -413,6 +483,33 @@ async function main() {
     await click('runAutoArchiveBtn');
     await waitFor("document.getElementById('autoArchiveStatusBadge').textContent.includes('上次归档 3 个')");
     assert.ok(calls.some(call => call.route === '/api/auto-archive/run' && call.input.days === 14));
+
+    // Archive cleanup modal: list archived items + orphan brain -> select -> confirm -> delete & refresh
+    await waitFor("document.getElementById('openArchiveCleanupBtn').disabled === false");
+    await click('openArchiveCleanupBtn');
+    await waitFor("document.getElementById('archiveCleanupModal').style.display === 'flex'");
+    await waitFor("document.querySelectorAll('#archiveCleanupList .archive-cleanup-item').length === 2");
+    assert.equal(await evaluate("document.getElementById('archiveCleanupDeleteBtn').disabled"), true, 'Delete button disabled before selection');
+    assert.equal(await evaluate("document.querySelectorAll('#archiveCleanupList input[type=\"checkbox\"]:disabled').length"), 1, 'Protected archived conversation stays disabled');
+    assert.equal(await evaluate("document.getElementById('archiveCleanupOrphanBox').style.display"), 'grid', 'Orphan brain card visible');
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true, 'No horizontal overflow with cleanup modal open');
+    await evaluate("document.querySelector('#archiveCleanupList input[type=\"checkbox\"]:not(:disabled)').click()");
+    await evaluate("document.getElementById('archiveCleanupOrphanCheck').click()");
+    await waitFor("document.getElementById('archiveCleanupDeleteBtn').disabled === false");
+    assert.match(await evaluate("document.getElementById('archiveCleanupDeleteBtn').textContent"), /60\.0 MB/);
+    await click('archiveCleanupDeleteBtn');
+    await waitFor("document.getElementById('formModal').style.display === 'flex'");
+    assert.equal(await evaluate("document.activeElement.id"), 'formModalCancel', 'Danger confirmation focuses Cancel by default');
+    await click('formModalConfirm');
+    await waitFor("document.getElementById('formModal').style.display === 'none'");
+    await waitFor("document.querySelectorAll('#archiveCleanupList .archive-cleanup-item').length === 1");
+    assert.equal(await evaluate("document.getElementById('archiveCleanupOrphanBox').style.display"), 'none', 'Orphan card hides after cleanup');
+    assert.ok(calls.some(call => call.route === '/api/archive-cleanup/delete'
+      && call.input.conversationIds?.length === 1
+      && call.input.orphanBrainIds?.length === 1));
+    await click('archiveCleanupCancelBtn');
+    await waitFor("document.getElementById('archiveCleanupModal').style.display === 'none'");
+
     status.clientRunning = false;
     status.phase = 'idle';
 

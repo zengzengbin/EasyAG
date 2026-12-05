@@ -10,7 +10,8 @@ const METHODS = new Set([
 ]);
 const CONVERSATION_METHODS = new Set([
   'ListConversations',
-  'UpdateConversation'
+  'UpdateConversation',
+  'DeleteConversation'
 ]);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -363,10 +364,13 @@ class LanguageService {
     }
   }
 
-  async listConversations({ pageSize = 100, pageToken = '' } = {}, signal) {
+  async listConversations({ pageSize = 100, pageToken = '', includeArchived = false, parentConversationId } = {}, signal) {
     const size = Math.max(1, Math.min(100, Number.parseInt(pageSize, 10) || 100));
-    const payload = { pageSize: size, includeArchived: false };
+    const payload = { pageSize: size, includeArchived: Boolean(includeArchived) };
     if (typeof pageToken === 'string' && pageToken.trim()) payload.pageToken = pageToken.trim();
+    if (typeof parentConversationId === 'string' && GUID.test(parentConversationId.trim())) {
+      payload.parentConversationId = parentConversationId.trim().toLowerCase();
+    }
     return this.conversationCall('ListConversations', payload, signal);
   }
 
@@ -375,6 +379,13 @@ class LanguageService {
     return this.conversationCall('UpdateConversation', {
       conversationId: id.toLowerCase(),
       annotations: { archived: true }
+    }, signal);
+  }
+
+  async deleteConversation(id, signal) {
+    if (!GUID.test(id)) throw new Error('无效的对话 ID');
+    return this.conversationCall('DeleteConversation', {
+      conversationId: id.toLowerCase()
     }, signal);
   }
 

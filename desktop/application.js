@@ -19,6 +19,7 @@ const { PredictiveInput } = require('../features/predictive-input');
 const { QuotaRemote } = require('../features/quota-remote');
 const { LogCleanup } = require('../features/log-cleanup');
 const { AutoArchive } = require('../features/auto-archive');
+const { ArchiveCleanup } = require('../features/archive-cleanup');
 const { TokenUsage } = require('../features/token-usage');
 
 function createApplication({ rootDir, dataDir, native = false, testMode = false, fetchBytes, onClose = () => {} }) {
@@ -97,6 +98,14 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     isRunning: () => !testMode && session?.phase === 'running',
     activeConversationIds: () => cdp.activeConversationIds()
   });
+  const archiveCleanup = new ArchiveCleanup({
+    languageService,
+    events,
+    isRunning: () => !testMode && session?.phase === 'running',
+    activeConversationIds: () => cdp.activeConversationIds(),
+    syncTokenUsage: () => tokenUsage.collect(),
+    ...(testMode ? { dataDir: path.join(dataDir, 'mock-ag-data') } : {})
+  });
   session = new Session({ settings, desktop, cdp, events, host, testMode, onStart: ({ target, pid }) => {
     autoArchiveCheckedThisSession = false;
     contextMonitor.client.profile = target.profile;
@@ -126,7 +135,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   });
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, updater, accounts, quotaRemote, tokenUsage,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, archiveCleanup, updater, accounts, quotaRemote, tokenUsage,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};

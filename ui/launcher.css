@@ -1891,3 +1891,174 @@ html[data-theme="dark"] .quota-low { --quota: #fb7185; }
 .account-avatar[data-icon] .ico { width: 14px; height: 14px; }
 .accounts-panel .account-item-actions .account-more { font-size: var(--fs-lg); }
 .token-model-chevron { display: inline-flex; font-size: var(--fs-sm); color: var(--text-dark); }
+
+/* ===== 已归档会话彻底清理弹窗 ===== */
+.archive-cleanup-card {
+  max-width: 480px;
+  max-height: calc(100vh - 32px);
+}
+.archive-cleanup-card .modal-foot {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.archive-cleanup-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+.archive-cleanup-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-md);
+}
+.archive-cleanup-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-main);
+  cursor: pointer;
+  user-select: none;
+}
+.archive-cleanup-toolbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.archive-cleanup-summary {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.archive-cleanup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.archive-cleanup-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+  border: 1px dashed var(--card-border);
+  border-radius: var(--r-md);
+}
+.archive-cleanup-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.archive-cleanup-item:hover:not(.is-protected) {
+  border-color: var(--card-border-hover);
+  background: var(--surface-hover);
+}
+.archive-cleanup-item.is-selected {
+  border-color: rgba(225, 29, 72, 0.45);
+}
+.archive-cleanup-item.is-protected {
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+.archive-cleanup-item input[type="checkbox"],
+.archive-cleanup-select-all input[type="checkbox"],
+.archive-cleanup-orphan input[type="checkbox"] {
+  accent-color: #e11d48;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex: none;
+}
+.archive-cleanup-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.archive-cleanup-item-title {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.archive-cleanup-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.archive-cleanup-protect-tag {
+  padding: 0 5px;
+  border-radius: var(--r-sm);
+  background: rgba(245, 158, 11, 0.14);
+  color: var(--yellow);
+  font-weight: 600;
+}
+.archive-cleanup-size {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.archive-cleanup-orphan {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px dashed rgba(245, 158, 11, 0.45);
+  border-radius: var(--r-md);
+  background: rgba(245, 158, 11, 0.06);
+  cursor: pointer;
+}
+.archive-cleanup-orphan.is-selected {
+  border-style: solid;
+  border-color: rgba(225, 29, 72, 0.5);
+  background: rgba(225, 29, 72, 0.06);
+}
+.archive-cleanup-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.archive-cleanup-selected-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.archive-cleanup-delete-btn {
+  background: #e11d48;
+  white-space: nowrap;
+}
+.archive-cleanup-delete-btn:hover:not(:disabled) {
+  background: #be123c;
+}
+.archive-cleanup-delete-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

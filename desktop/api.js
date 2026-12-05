@@ -134,6 +134,18 @@ function createApi(app) {
         if (result.ok) app.events.publish(app.status());
         return json(response, result, result.ok ? 200 : 400);
       }
+      if (method === 'GET' && route === '/api/archive-cleanup/list') {
+        const result = await app.archiveCleanup.listArchived();
+        return json(response, result, result.ok ? 200 : 400);
+      }
+      if (method === 'POST' && route === '/api/archive-cleanup/delete') {
+        const data = await readBody(request);
+        const result = await app.archiveCleanup.deleteSelected({
+          conversationIds: data.conversationIds,
+          orphanBrainIds: data.orphanBrainIds
+        });
+        return json(response, result, result.ok ? 200 : 400);
+      }
       if (method === 'POST' && route === '/api/accounts/capture') {
         const data = await readBody(request);
         return json(response, await app.accounts.capture(data.email));
