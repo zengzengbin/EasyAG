@@ -78,11 +78,6 @@ function installI18n(window, document, dictionary, enabled) {
       if (template && typeof dictionary[action] === 'string') return fill(template, { key: shortcut[2], action: dictionary[action] });
     }
     const composed = [
-      [/^Welcome back, (.+)\. Where should we pick up\?$/, 'Welcome back, {name}. Where should we pick up?', 'name'],
-      [/^Good to see you, (.+)\. What[’']s next\?$/, "Good to see you, {name}. What's next?", 'name'],
-      [/^Welcome back, (.+)\.$/, 'Welcome back, {name}.', 'name'],
-      [/^Good to see you, (.+)\.$/, 'Good to see you, {name}.', 'name'],
-      [/^Hello, (.+)\.$/, 'Hello, {name}.', 'name'],
       [/^Show (\d+) More$/, 'Show {count} More', 'count'],
       [/^Your plan: (.+)$/, 'Your plan: {plan}', 'plan'],
       [/^Available AI credits: ([\d,.]+)$/, 'Available AI credits: {n}', 'n'],

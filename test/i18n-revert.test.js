@@ -102,25 +102,25 @@ window.__easyagI18n.dispose();
 
 // AG 2.38 运行时拼接文案：变量部分原样保留，已知 UI 值复用词典。
 const composedNodes = [
-  text('Welcome back, Alex. Where should we pick up?', body), text('Show 26 More', body),
+  text('Show 26 More', body),
   text('Your plan: Google AI Pro', body), text('Available AI credits: 0', body), text('Subagents: 62 tokens', body),
   text('Mcp Tools: 1,672 tokens', body), text('Where the agent runs, current: This Computer', body),
   text('Select project, current: my-repo', body), text('Shortcut Ctrl+Shift+P for Open Command Palette', body),
   text('Remove shortcut Ctrl+W for Close Tab', body), text('Add shortcut for Split Terminal', body),
   text('Shortcut Ctrl+K for Unknown Action', body), text('Unknown label, current: x', body), text('Show 26 More', code),
-  text('Good to see you, Sam. What’s next?', body), text('Hello, Sam.', body)
+  text('Welcome back, Alex. Where should we pick up?', body)
 ];
 nodes.push(...composedNodes);
 installI18n(window, document, dictionary, true);
 assert.deepEqual(composedNodes.map(node => node.nodeValue), [
-  '欢迎回来，Alex。我们从哪里继续？', '再显示 26 项', '你的套餐：Google AI Pro', '可用 AI 点数：0', '子智能体：62 tokens',
+  '再显示 26 项', '你的套餐：Google AI Pro', '可用 AI 点数：0', '子智能体：62 tokens',
   'MCP 工具：1,672 tokens', '智能体运行位置，当前：本机', '选择项目，当前：my-repo', '「打开命令面板」的快捷键 Ctrl+Shift+P',
   '移除「关闭标签页」的快捷键 Ctrl+W', '为「拆分终端」添加快捷键',
   'Shortcut Ctrl+K for Unknown Action', 'Unknown label, current: x', 'Show 26 More',
-  '很高兴见到你，Sam。接下来做什么？', '你好，Sam。'
+  'Welcome back, Alex. Where should we pick up?'
 ]);
 window.__easyagI18n.dispose();
-assert.equal(composedNodes[0].nodeValue, 'Welcome back, Alex. Where should we pick up?');
+assert.equal(composedNodes[0].nodeValue, 'Show 26 More');
 const { rendererSource, disposeSource } = require('../adapters/desktop/renderer');
 const mounts = [];
 const frameWindow = { MutationObserver: Observer, NodeFilter: { SHOW_TEXT: 4 } };
