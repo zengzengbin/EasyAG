@@ -421,3 +421,59 @@ test('ArchiveCleanup refuses to delete trees whose descendants exceed the enumer
   assert.deepEqual(deleteCalls, []);
   assert.equal(res.failed.filter(f => f.stage === 'children').length, 2);
 });
+
+test('LanguageService errors carry sanitized HTTP/Connect detail without changing the user-facing message', async t => {
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    if (req.url.endsWith('/GetUserStatus')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ userStatus: { email: 'user@example.test' } }));
+    }
+    res.writeHead(500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ code: 'internal', message: 'trajectory not found\nfor id' }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const ls = new LanguageService({
+    profile: 'ignored',
+    getCsrf: () => 'csrf_session_token_abcdef123456',
+    processes: async () => [{ pid: 101, ports: new Set([port]), command: 'language_server' }],
+    readLog: async () => ''
+  });
+  const error = await ls.listConversations({ includeArchived: true }).then(() => null, e => e);
+  assert.ok(error);
+  assert.equal(error.message, '当前 AG 统计接口不可用');
+  assert.equal(error.detail, 'HTTP 500 internal: trajectory not found for id');
+  assert.ok(!error.detail.includes('csrf_session_token'));
+});
+
+test('ArchiveCleanup exposes where and why a descendant query failed as protectedDetail', async t => {
+  const tmp = makeTreeFixture(t, 'easyag-archive-cleanup-detail-');
+  const ROOT = 'aaaaaaaa-4444-4444-4444-aaaaaaaaaaaa';
+  const CHILD = 'bbbbbbbb-4444-4444-4444-bbbbbbbbbbbb';
+  writeSizedFile(path.join(tmp, 'conversations', `${ROOT}.db`), 1000);
+  const svc = new ArchiveCleanup({
+    dataDir: tmp,
+    isRunning: () => true,
+    languageService: {
+      async listConversations({ parentConversationId }) {
+        if (!parentConversationId) {
+          return { conversations: [{ id: ROOT, annotations: { archived: true }, state: { runState: 'RUN_STATE_IDLE' } }] };
+        }
+        if (parentConversationId === ROOT) {
+          return { conversations: [{ id: CHILD, metadata: { parentConversationId: ROOT }, state: { runState: 'RUN_STATE_IDLE' } }] };
+        }
+        const error = new Error('当前 AG 统计接口不可用');
+        error.detail = 'HTTP 500 internal: boom';
+        throw error;
+      }
+    }
+  });
+  const list = await svc.listArchived();
+  const item = list.items[0];
+  assert.equal(item.protected, true);
+  assert.equal(item.protectedReason, '子会话查询失败');
+  assert.equal(item.protectedDetail, '查询第 1 层子会话 bbbbbbbb 的下级：当前 AG 统计接口不可用：HTTP 500 internal: boom');
+});

@@ -15,6 +15,28 @@ const CONVERSATION_METHODS = new Set([
 ]);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Diagnostic detail kept off the user-facing message: HTTP status plus the
+// Connect error code/message only (never headers or request payload).
+function sanitizeDetail(text) {
+  return String(text || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 160);
+}
+
+function connectErrorText(buffer) {
+  try {
+    const parsed = JSON.parse(buffer.toString('utf8'));
+    const text = [parsed?.code, parsed?.message].filter(v => typeof v === 'string' && v).join(': ');
+    return text ? ` ${sanitizeDetail(text)}` : '';
+  } catch {
+    return '';
+  }
+}
+
+function withDetail(error, detail) {
+  const clean = sanitizeDetail(detail);
+  if (clean) error.detail = clean;
+  return error;
+}
+
 // Antigravity 2.34+ stopped passing --csrf_token on the language-server command
 // line; the hub page carries the session token instead (bootstrap config /
 // localStorage), and the launcher reads it through CDP. Shared shape check so a
@@ -409,14 +431,17 @@ class LanguageService {
         response.on('error', () => reject(new Error('统计连接中断')));
         response.on('aborted', () => reject(new Error('统计连接中断')));
         response.on('end', () => {
-          if (response.statusCode !== 200) return reject(new Error('当前 AG 统计接口不可用'));
+          if (response.statusCode !== 200) {
+            return reject(withDetail(new Error('当前 AG 统计接口不可用'),
+              `HTTP ${response.statusCode}${connectErrorText(Buffer.concat(chunks))}`));
+          }
           try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
           catch { reject(new Error('AG 统计数据无法解析')); }
         });
       });
       this.requests.add(request);
       request.on('close', () => this.requests.delete(request));
-      request.on('error', () => reject(new Error('AG 统计采集暂不可用')));
+      request.on('error', error => reject(withDetail(new Error('AG 统计采集暂不可用'), error?.code || error?.message || '')));
       request.setTimeout(8000, () => request.destroy(new Error('统计连接超时')));
       request.end(data);
     });

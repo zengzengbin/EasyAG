@@ -505,7 +505,9 @@ function renderArchiveCleanupModal() {
       if (age) metaEl.appendChild(node('span', '', age));
       if (item.childCount > 0) metaEl.appendChild(node('span', '', `含 ${item.childCount} 个子会话`));
       if (item.protected && item.protectedReason) {
-        metaEl.appendChild(node('span', 'archive-cleanup-protect-tag', item.protectedReason));
+        const tag = node('span', 'archive-cleanup-protect-tag', item.protectedReason);
+        if (item.protectedDetail) tag.title = item.protectedDetail;
+        metaEl.appendChild(tag);
       }
       main.append(titleEl, metaEl);
 

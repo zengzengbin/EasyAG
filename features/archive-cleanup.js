@@ -306,7 +306,16 @@ class ArchiveCleanup {
     for (let depth = 1; frontier.length > 0; depth++) {
       const nextFrontier = [];
       for (const parentId of frontier) {
-        const direct = await this._listDirectChildren(parentId, signal);
+        let direct;
+        try {
+          direct = await this._listDirectChildren(parentId, signal);
+        } catch (error) {
+          if (error?.protectReason) throw error;
+          const where = parentId === rootId ? '查询本会话的子会话' : `查询第 ${depth - 1} 层子会话 ${parentId.slice(0, 8)} 的下级`;
+          const wrapped = treeError(error?.message || '子会话查询失败', '子会话查询失败');
+          wrapped.detail = [where, error?.message, error?.detail].filter(Boolean).join('：');
+          throw wrapped;
+        }
         for (const item of direct) {
           if (visited.has(item.id)) continue;
           if (depth > MAX_CHILD_DEPTH) {
@@ -411,11 +420,13 @@ class ArchiveCleanup {
           const { id, conv } = current;
           let descendants = [];
           let treeReason = '';
+          let treeDetail = '';
           try {
             descendants = await this._collectDescendants(id, controller.signal);
           } catch (error) {
             descendants = [];
             treeReason = error?.protectReason || '子会话查询失败';
+            treeDetail = error?.detail || error?.message || '';
           }
           for (const d of descendants) knownIds.add(d.id);
 
@@ -454,7 +465,8 @@ class ArchiveCleanup {
             brainBytes,
             totalBytes: dbBytes + brainBytes + extraBytes,
             protected: Boolean(protectedReason),
-            protectedReason
+            protectedReason,
+            ...(protectedReason && protectedReason === treeReason && treeDetail ? { protectedDetail: treeDetail } : {})
           });
         }
       };
