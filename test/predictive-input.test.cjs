@@ -715,3 +715,54 @@ test('postChatCompletion prefers direct connection first, caches route affinity,
   assert.deepEqual(order, ['proxy-stalled', 'direct-rescued']);
   resetRoutePreference();
 });
+
+test('PredictiveInput bounds stepWindows with LRU eviction', async t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-predictive-lru-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const settings = createSettings(path.join(tmp, 'settings.json'));
+  settings.update({ enablePredictiveInput: true });
+
+  const makeCid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+  const seenWindows = [];
+  const service = new PredictiveInput({
+    dataDir: tmp,
+    settings,
+    now: () => 1_800_000_000_000,
+    languageService: {
+      async call() { return { userStatus: { email: 'dev@example.test' } }; },
+      async recentTurn(id, _signal, stepWindow) {
+        stepWindow.marker = stepWindow.marker || id;
+        seenWindows.push({ id, stepWindow });
+        return {
+          idle: true,
+          totalSteps: 2,
+          turnKey: '2:old',
+          finishedAtMs: 1_799_000_000_000,
+          lastUserText: 'old',
+          lastAssistantText: 'old reply'
+        };
+      }
+    },
+    events: { log() {}, publish() {} },
+    transport: async () => { throw new Error('should not call model for stale turns'); }
+  });
+  service.setApiKey('sk-test-lru-9999');
+
+  // Fill 64 entries: 1..64
+  for (let i = 1; i <= 64; i++) {
+    await service.suggest(makeCid(i));
+  }
+  assert.equal(service.stepWindows.size, 64);
+  const win1Before = service.stepWindows.get(makeCid(1));
+
+  // Touch entry 1 so entry 2 becomes the least-recently-used entry
+  await service.suggest(makeCid(1));
+  assert.equal(service.stepWindows.get(makeCid(1)), win1Before, 'LRU touch preserves the same stepWindow instance');
+
+  // Adding entry 65 evicts entry 2 while keeping entry 1
+  await service.suggest(makeCid(65));
+  assert.equal(service.stepWindows.size, 64);
+  assert.equal(service.stepWindows.has(makeCid(1)), true, 'Recently touched entry is retained');
+  assert.equal(service.stepWindows.has(makeCid(2)), false, 'Least-recently-used entry is evicted');
+  assert.equal(service.stepWindows.has(makeCid(65)), true, 'Newest entry is stored');
+});

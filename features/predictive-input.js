@@ -18,6 +18,7 @@ const CONNECT_TIMEOUT_MS = 3000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const MAX_CACHE_ENTRIES = 64;
 const MAX_SESSION_ENTRIES = 256;
+const MAX_STEP_WINDOW_ENTRIES = 64;
 const DEFAULT_RECENT_WINDOW_MS = 2 * 60 * 1000;
 
 const SYSTEM_PROMPT = [
@@ -368,6 +369,22 @@ class PredictiveInput {
     }
   }
 
+  _touchStepWindow(id) {
+    let stepWindow = this.stepWindows.get(id);
+    if (stepWindow) {
+      this.stepWindows.delete(id);
+      this.stepWindows.set(id, stepWindow);
+      return stepWindow;
+    }
+    stepWindow = {};
+    this.stepWindows.set(id, stepWindow);
+    while (this.stepWindows.size > MAX_STEP_WINDOW_ENTRIES) {
+      const oldest = this.stepWindows.keys().next().value;
+      this.stepWindows.delete(oldest);
+    }
+    return stepWindow;
+  }
+
   _isFreshReply(finishedAtMs) {
     if (typeof finishedAtMs !== 'number' || !Number.isFinite(finishedAtMs)) return false;
     const age = this.now() - finishedAtMs;
@@ -469,11 +486,7 @@ class PredictiveInput {
       }
       this.account = beforeAccount;
 
-      let stepWindow = this.stepWindows.get(id);
-      if (!stepWindow) {
-        stepWindow = {};
-        this.stepWindows.set(id, stepWindow);
-      }
+      const stepWindow = this._touchStepWindow(id);
       const turn = await this.client.recentTurn(id, controller.signal, stepWindow);
       if (generation !== this.generation) return { conversationId: id, state: 'unavailable', turnKey: null, suggestion: '' };
       if (!turn.idle || !turn.turnKey || !turn.lastAssistantText) {
