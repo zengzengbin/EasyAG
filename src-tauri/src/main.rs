@@ -74,6 +74,21 @@ fn message_box(_title: &str, _text: &str, _flags: u32) -> i32 {
     0
 }
 
+/// The panel never needs text composition; without this every GUI thread pulls the
+/// system IME (tens of MB) into the shell. Must run before the first window exists.
+#[cfg(windows)]
+fn disable_ime() {
+    #[link(name = "imm32")]
+    extern "system" {
+        fn ImmDisableIME(thread_id: u32) -> i32;
+    }
+    // u32::MAX (-1) disables the IME for every thread of this process.
+    unsafe { ImmDisableIME(u32::MAX) };
+}
+
+#[cfg(not(windows))]
+fn disable_ime() {}
+
 fn normalize_path<P: AsRef<std::path::Path>>(path: P) -> std::path::PathBuf {
     #[cfg(windows)]
     {
@@ -554,6 +569,7 @@ fn start_backend(app: &tauri::AppHandle) -> Result<u16, Box<dyn std::error::Erro
 }
 
 fn main() {
+    disable_ime();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_main_window(app);
