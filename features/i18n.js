@@ -59,9 +59,34 @@ function installI18n(window, document, dictionary, enabled) {
       return dictionary['Show {count} breakdown'].replace('{count}', breakdown[1]);
     }
     // "Rules: N tokens" / "Skills: N tokens" budget meters; N varies and may be localized.
-    const budget = key.match(/^(Rules|Skills): ([\d,.]+) tokens$/);
+    const budget = key.match(/^(Rules|Skills|Subagents|Mcp Tools): ([\d,.]+) tokens$/);
     if (budget && dictionary[budget[1] + ': {n} tokens']) {
       return dictionary[budget[1] + ': {n} tokens'].replace('{n}', budget[2]);
+    }
+    // Whitelisted runtime-composed labels (AG 2.38). Variable parts are user data and stay as-is,
+    // except known UI values (e.g. "This Computer", "Turbo") which reuse the exact dictionary.
+    const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+    const current = key.match(/^(Where the agent runs|Branch|Select model|Select project|Agent permissions preset selector), current: (.+)$/);
+    if (current && dictionary['{label}, current: {value}'] && typeof dictionary[current[1]] === 'string') {
+      const value = typeof dictionary[current[2]] === 'string' ? dictionary[current[2]] : current[2];
+      return fill(dictionary['{label}, current: {value}'], { label: dictionary[current[1]], value });
+    }
+    const shortcut = key.match(/^(Remove shortcut|Shortcut) (\S+) for (.+)$/) || key.match(/^(Add shortcut for) (.+)$/);
+    if (shortcut) {
+      const action = shortcut[1] === 'Add shortcut for' ? shortcut[2] : shortcut[3];
+      const template = dictionary[shortcut[1] === 'Add shortcut for' ? 'Add shortcut for {action}' : shortcut[1] + ' {key} for {action}'];
+      if (template && typeof dictionary[action] === 'string') return fill(template, { key: shortcut[2], action: dictionary[action] });
+    }
+    const composed = [
+      [/^Welcome back, (.+)\. Where should we pick up\?$/, 'Welcome back, {name}. Where should we pick up?', 'name'],
+      [/^Show (\d+) More$/, 'Show {count} More', 'count'],
+      [/^Your plan: (.+)$/, 'Your plan: {plan}', 'plan'],
+      [/^Available AI credits: ([\d,.]+)$/, 'Available AI credits: {n}', 'n'],
+      [/^Send feedback as (\S+@\S+)$/, 'Send feedback as {email}', 'email']
+    ];
+    for (const [pattern, template, name] of composed) {
+      const match = key.match(pattern);
+      if (match && dictionary[template]) return fill(dictionary[template], { [name]: match[1] });
     }
     const quota = key.match(/^(You have used some of your (?:weekly|5-hour) limit, it will fully refresh in )(.+)\.$/);
     if (!quota) return null;
