@@ -38,8 +38,9 @@ Source: https://github.com/yiheng8023/antigravity-chinese
 
 Reference commit: b7d7e081c2520bdda59c9fb980439b7ab57f0dad
 
-Entries that both community dictionaries agree on were merged into
-`dicts/ui_v2.json` (terminology normalized to EasyAG conventions).
+Entries that both community dictionaries agree on, plus selected entries for the
+remote environment / network secrets settings, were merged into `dicts/ui_v2.json`
+(terminology normalized to EasyAG conventions).
 
 MIT License
 
