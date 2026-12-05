@@ -1478,8 +1478,9 @@ async function clearPredictiveKey() {
 function formatCompactTokens(value) {
   const n = Number(value) || 0;
   if (n <= 0) return '0';
-  if (n >= 1e9) return `${(n / 1e9).toFixed(2).replace(/\.?0+$/, '')}B`;
-  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 1 : 2).replace(/\.?0+$/, '')}M`;
+  // Switch units at the rounding boundary so 999.96M shows as 1B (not "1000M"), likewise K→M.
+  if (n >= 999.95e6) return `${(n / 1e9).toFixed(2).replace(/\.?0+$/, '')}B`;
+  if (n >= 999.5e3) return `${(n / 1e6).toFixed(n >= 1e8 ? 1 : 2).replace(/\.?0+$/, '')}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.?0+$/, '')}K`;
   return String(Math.round(n));
 }
