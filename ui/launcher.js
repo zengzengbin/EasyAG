@@ -463,7 +463,7 @@ function renderArchiveCleanupModal() {
   list.replaceChildren();
 
   if (archiveCleanupState.loading) {
-    list.appendChild(node('div', 'archive-cleanup-empty', '正在扫描已归档会话与本地占用…'));
+    list.appendChild(node('div', 'archive-cleanup-empty', '正在扫描已归档会话与本地占用…首次需逐个核对子会话，可能要 1 分钟左右'));
     orphanBox.style.display = 'none';
     orphanBox.replaceChildren();
     syncArchiveCleanupControls();

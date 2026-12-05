@@ -18,7 +18,14 @@ const { GUID, parseTimestampMs } = require('../adapters/desktop/language-service
 const MAX_LIST_PAGES = 50;
 const MAX_CHILD_DEPTH = 6;
 const MAX_CHILDREN_PER_ROOT = 100;
-const CHILD_LOOKUP_CONCURRENCY = 4;
+// Root trees scanned in parallel; the actual ListConversations load is capped by
+// CHILD_QUERY_CONCURRENCY (each call costs ~2s server-side and throughput saturates near 4).
+const CHILD_LOOKUP_CONCURRENCY = 8;
+const CHILD_QUERY_CONCURRENCY = 4;
+const LIST_TIMEOUT_MS = 180 * 1000;
+const DELETE_TIMEOUT_MS = 300 * 1000;
+// Listing-only cache of archived trees; deletion always re-enumerates live.
+const TREE_CACHE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_ORPHAN_MIN_AGE_MS = 10 * 60 * 1000;
 const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY', 'EACCES']);
 
@@ -196,6 +203,24 @@ function treeError(message, protectReason) {
   return error;
 }
 
+function createLimiter(limit) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    if (active >= limit || !queue.length) return;
+    active++;
+    const { task, resolve, reject } = queue.shift();
+    Promise.resolve().then(task).then(resolve, reject).finally(() => {
+      active--;
+      next();
+    });
+  };
+  return task => new Promise((resolve, reject) => {
+    queue.push({ task, resolve, reject });
+    next();
+  });
+}
+
 function isChildConversation(conv, id) {
   const meta = conv?.metadata || {};
   if (meta.parentConversationId) return true;
@@ -223,6 +248,8 @@ class ArchiveCleanup {
     this.now = now;
     this.orphanMinAgeMs = orphanMinAgeMs;
     this.pending = null;
+    this.limitQuery = createLimiter(CHILD_QUERY_CONCURRENCY);
+    this.treeCache = new Map();
   }
 
   _subDirs() {
@@ -269,10 +296,10 @@ class ArchiveCleanup {
     let pageToken = '';
     let complete = false;
     for (let page = 0; page < MAX_LIST_PAGES; page++) {
-      const res = await this.client.listConversations(
+      const res = await this.limitQuery(() => this.client.listConversations(
         { pageSize: 100, pageToken, includeArchived: true, parentConversationId: parentId },
         signal
-      );
+      ));
       const items = Array.isArray(res?.conversations) ? res.conversations : [];
       for (const conv of items) {
         const id = normalizeGuid(conv?.id);
@@ -305,11 +332,17 @@ class ArchiveCleanup {
 
     for (let depth = 1; frontier.length > 0; depth++) {
       const nextFrontier = [];
-      for (const parentId of frontier) {
+      // Query the whole level in parallel (bounded by the shared limiter), then
+      // process results in frontier order so ordering and errors stay deterministic.
+      const results = await Promise.allSettled(frontier.map(parentId => this._listDirectChildren(parentId, signal)));
+      for (let index = 0; index < frontier.length; index++) {
+        const parentId = frontier[index];
+        const result = results[index];
         let direct;
-        try {
-          direct = await this._listDirectChildren(parentId, signal);
-        } catch (error) {
+        if (result.status === 'fulfilled') {
+          direct = result.value;
+        } else {
+          const error = result.reason;
           if (error?.protectReason) throw error;
           const where = parentId === rootId ? '查询本会话的子会话' : `查询第 ${depth - 1} 层子会话 ${parentId.slice(0, 8)} 的下级`;
           const wrapped = treeError(error?.message || '子会话查询失败', '子会话查询失败');
@@ -396,7 +429,7 @@ class ArchiveCleanup {
       return { ok: false, error: '请先启动 Antigravity 并等待连接就绪后再查看已归档会话' };
     }
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 45000);
+    const timeout = setTimeout(() => controller.abort(), LIST_TIMEOUT_MS);
     try {
       const dirs = this._subDirs();
       const [rawExclude, topLevel, convIndex] = await Promise.all([
@@ -422,7 +455,11 @@ class ArchiveCleanup {
           let treeReason = '';
           let treeDetail = '';
           try {
-            descendants = await this._collectDescendants(id, controller.signal);
+            descendants = this._cachedDescendants(id, conv);
+            if (!descendants) {
+              descendants = await this._collectDescendants(id, controller.signal);
+              this._storeDescendants(id, conv, descendants);
+            }
           } catch (error) {
             descendants = [];
             treeReason = error?.protectReason || '子会话查询失败';
@@ -476,6 +513,10 @@ class ArchiveCleanup {
         () => worker()
       );
       await Promise.all(workers);
+      const archivedIds = new Set(archivedRoots.map(root => root.id));
+      for (const cachedId of this.treeCache.keys()) {
+        if (!archivedIds.has(cachedId)) this.treeCache.delete(cachedId);
+      }
 
       items.sort((a, b) => (b.totalBytes - a.totalBytes) || (a.updatedMs - b.updatedMs));
       const totalBytes = items.reduce((sum, item) => sum + item.totalBytes, 0);
@@ -501,6 +542,27 @@ class ArchiveCleanup {
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  _treeCacheKey(conv) {
+    const updateTime = conv?.state?.updateTime;
+    return typeof updateTime === 'string' && updateTime ? updateTime : '';
+  }
+
+  _cachedDescendants(id, conv) {
+    const entry = this.treeCache.get(id);
+    if (!entry) return null;
+    const key = this._treeCacheKey(conv);
+    if (!key || entry.key !== key || this.now() - entry.at > TREE_CACHE_TTL_MS) {
+      this.treeCache.delete(id);
+      return null;
+    }
+    return entry.descendants;
+  }
+
+  _storeDescendants(id, conv, descendants) {
+    const key = this._treeCacheKey(conv);
+    if (key) this.treeCache.set(id, { key, at: this.now(), descendants });
   }
 
   deleteSelected(options = {}) {
@@ -572,7 +634,7 @@ class ArchiveCleanup {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 110000);
+    const timeout = setTimeout(() => controller.abort(), DELETE_TIMEOUT_MS);
     const failed = [];
     const warnings = [];
     let deletedConversations = 0;
@@ -589,6 +651,19 @@ class ArchiveCleanup {
       const excludeIds = new Set([...(rawExclude || [])].map(v => String(v).toLowerCase()));
       const topMap = new Map(topLevel.map(entry => [entry.id, entry.conv]));
       const knownIds = new Set(topLevel.map(entry => entry.id));
+      for (const rootId of requestedConvIds) this.treeCache.delete(rootId);
+
+      // Enumerate every eligible tree up front in parallel (bounded by the shared
+      // query limiter) so large batches are not serialized root by root.
+      const trees = new Map();
+      for (const rootId of requestedConvIds) {
+        const conv = topMap.get(rootId);
+        if (!conv || conv?.annotations?.archived !== true || protectionReason(conv, rootId, excludeIds)) continue;
+        trees.set(rootId, this._collectDescendants(rootId, controller.signal).then(
+          descendants => ({ descendants }),
+          error => ({ error })
+        ));
+      }
 
       for (const rootId of requestedConvIds) {
         const conv = topMap.get(rootId);
@@ -606,13 +681,12 @@ class ArchiveCleanup {
           continue;
         }
 
-        let descendants = [];
-        try {
-          descendants = await this._collectDescendants(rootId, controller.signal);
-        } catch (error) {
-          failed.push({ id: rootId, stage: 'children', error: error.message || '无法查询关联子会话' });
+        const tree = await trees.get(rootId);
+        if (tree.error) {
+          failed.push({ id: rootId, stage: 'children', error: tree.error.message || '无法查询关联子会话' });
           continue;
         }
+        const descendants = tree.descendants;
         for (const d of descendants) knownIds.add(d.id);
 
         const blockedChild = descendants.find(d => {

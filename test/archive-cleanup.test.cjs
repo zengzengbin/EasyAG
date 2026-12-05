@@ -477,3 +477,72 @@ test('ArchiveCleanup exposes where and why a descendant query failed as protecte
   assert.equal(item.protectedReason, '子会话查询失败');
   assert.equal(item.protectedDetail, '查询第 1 层子会话 bbbbbbbb 的下级：当前 AG 统计接口不可用：HTTP 500 internal: boom');
 });
+
+test('ArchiveCleanup caps concurrent child queries, caches archived trees for listing, and always re-enumerates live before deleting', async t => {
+  const tmp = makeTreeFixture(t, 'easyag-archive-cleanup-speed-');
+  const roots = Array.from({ length: 10 }, (_, i) => `aaaaaaaa-5555-5555-5555-${String(i).padStart(12, '0')}`);
+  const CHILD = 'bbbbbbbb-5555-5555-5555-bbbbbbbbbbbb';
+  for (const id of roots) writeSizedFile(path.join(tmp, 'conversations', `${id}.db`), 100);
+  writeSizedFile(path.join(tmp, 'conversations', `${CHILD}.db`), 100);
+  const updateTimes = new Map(roots.map(id => [id, '2026-11-01T00:00:00Z']));
+  let active = 0;
+  let peak = 0;
+  const childQueries = [];
+  let nowMs = Date.parse('2026-12-06T00:00:00Z');
+  const svc = new ArchiveCleanup({
+    dataDir: tmp,
+    now: () => nowMs,
+    isRunning: () => true,
+    languageService: {
+      async listConversations({ parentConversationId }) {
+        if (!parentConversationId) {
+          return {
+            conversations: roots.map(id => ({
+              id, annotations: { archived: true }, state: { runState: 'RUN_STATE_IDLE', updateTime: updateTimes.get(id) }
+            }))
+          };
+        }
+        childQueries.push(parentConversationId);
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise(resolve => setTimeout(resolve, 15));
+        active--;
+        if (parentConversationId === roots[0]) {
+          return { conversations: [{ id: CHILD, metadata: { parentConversationId: roots[0] }, state: { runState: 'RUN_STATE_IDLE' } }] };
+        }
+        return { conversations: [] };
+      },
+      async deleteConversation(id) {
+        fs.rmSync(path.join(tmp, 'conversations', `${id}.db`), { force: true });
+        return {};
+      }
+    }
+  });
+
+  const first = await svc.listArchived();
+  assert.equal(first.ok, true);
+  assert.equal(childQueries.length, 11, 'one query per root plus one for the child');
+  assert.ok(peak > 1 && peak <= 4, `peak concurrency ${peak} must be within 2..4`);
+  assert.equal(first.items.find(i => i.id === roots[0]).childCount, 1);
+
+  childQueries.length = 0;
+  const second = await svc.listArchived();
+  assert.equal(childQueries.length, 0, 'unchanged archived trees come from cache');
+  assert.equal(second.items.find(i => i.id === roots[0]).childCount, 1);
+
+  updateTimes.set(roots[1], '2026-12-01T00:00:00Z');
+  childQueries.length = 0;
+  await svc.listArchived();
+  assert.deepEqual(childQueries, [roots[1]], 'only the root whose updateTime changed is rescanned');
+
+  nowMs += 31 * 60 * 1000;
+  childQueries.length = 0;
+  await svc.listArchived();
+  assert.equal(childQueries.length, 11, 'TTL expiry forces a full rescan');
+
+  childQueries.length = 0;
+  const res = await svc.deleteSelected({ conversationIds: [roots[0]] });
+  assert.equal(res.deletedConversations, 1);
+  assert.equal(res.deletedChildren, 1);
+  assert.deepEqual(childQueries.slice(0, 2), [roots[0], CHILD], 'deletion re-enumerates live even though the tree was cached');
+});
