@@ -630,6 +630,8 @@ async function confirmArchiveCleanupDelete() {
     const doneParts = [];
     if (res?.deletedConversations > 0) {
       doneParts.push(`${res.deletedConversations} 个会话${res.deletedChildren > 0 ? `（含 ${res.deletedChildren} 个子会话）` : ''}`);
+    } else if (res?.deletedChildren > 0) {
+      doneParts.push(`${res.deletedChildren} 个子会话（父会话已保留）`);
     }
     if (res?.deletedOrphans > 0) doneParts.push(`${res.deletedOrphans} 个孤儿目录`);
     const summary = `已彻底清理 ${doneParts.join('、') || '所选项'}，释放 ${freedText}`;

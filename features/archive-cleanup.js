@@ -188,6 +188,14 @@ function protectionReason(conv, id, excludeIds) {
   return '';
 }
 
+// Error raised when a conversation tree cannot be enumerated completely or trustworthily.
+// `protectReason` is a short label shown in the list; such trees are never deleted.
+function treeError(message, protectReason) {
+  const error = new Error(message);
+  error.protectReason = protectReason;
+  return error;
+}
+
 function isChildConversation(conv, id) {
   const meta = conv?.metadata || {};
   if (meta.parentConversationId) return true;
@@ -251,11 +259,15 @@ class ArchiveCleanup {
     return all;
   }
 
+  // Every returned item must declare `metadata.parentConversationId === parentId`.
+  // If the server ignores the filter (and returns unrelated conversations) the whole
+  // tree is treated as untrusted instead of silently deleting them as "children".
   async _listDirectChildren(parentId, signal) {
     const children = [];
     const seenIds = new Set();
     const seenTokens = new Set();
     let pageToken = '';
+    let complete = false;
     for (let page = 0; page < MAX_LIST_PAGES; page++) {
       const res = await this.client.listConversations(
         { pageSize: 100, pageToken, includeArchived: true, parentConversationId: parentId },
@@ -265,35 +277,47 @@ class ArchiveCleanup {
       for (const conv of items) {
         const id = normalizeGuid(conv?.id);
         if (!id || id === parentId || seenIds.has(id)) continue;
+        if (normalizeGuid(conv?.metadata?.parentConversationId) !== parentId) {
+          throw treeError('子会话查询结果与父会话不符，已停止处理该会话树', '子会话校验失败');
+        }
         seenIds.add(id);
         children.push({ id, conv });
       }
       const nextToken = typeof res?.nextPageToken === 'string' ? res.nextPageToken.trim() : '';
-      if (!nextToken || !items.length || seenTokens.has(nextToken)) break;
+      if (!nextToken || !items.length || seenTokens.has(nextToken)) {
+        complete = true;
+        break;
+      }
       seenTokens.add(nextToken);
       pageToken = nextToken;
     }
+    if (!complete) throw treeError('子会话分页超过上限，无法完整枚举', '子会话过多');
     return children;
   }
 
   // BFS traversal returning descendants ordered by depth ascending (so reversing
-  // yields leaf/child-first deletion order).
+  // yields leaf/child-first deletion order). Throws instead of truncating, so a
+  // parent is never deleted while some of its descendants were not enumerated.
   async _collectDescendants(rootId, signal) {
     const visited = new Set([rootId]);
     const descendants = [];
     let frontier = [rootId];
 
-    for (let depth = 1; depth <= MAX_CHILD_DEPTH && frontier.length > 0; depth++) {
+    for (let depth = 1; frontier.length > 0; depth++) {
       const nextFrontier = [];
       for (const parentId of frontier) {
-        if (descendants.length >= MAX_CHILDREN_PER_ROOT) break;
         const direct = await this._listDirectChildren(parentId, signal);
         for (const item of direct) {
           if (visited.has(item.id)) continue;
+          if (depth > MAX_CHILD_DEPTH) {
+            throw treeError(`子会话层级超过 ${MAX_CHILD_DEPTH} 层，无法完整处理`, '子会话层级过深');
+          }
+          if (descendants.length >= MAX_CHILDREN_PER_ROOT) {
+            throw treeError(`子会话数量超过 ${MAX_CHILDREN_PER_ROOT} 个，无法完整处理`, '子会话过多');
+          }
           visited.add(item.id);
           descendants.push({ id: item.id, conv: item.conv, depth });
           nextFrontier.push(item.id);
-          if (descendants.length >= MAX_CHILDREN_PER_ROOT) break;
         }
       }
       frontier = nextFrontier;
@@ -386,14 +410,16 @@ class ArchiveCleanup {
           const current = archivedRoots[cursor++];
           const { id, conv } = current;
           let descendants = [];
+          let treeReason = '';
           try {
             descendants = await this._collectDescendants(id, controller.signal);
-          } catch {
+          } catch (error) {
             descendants = [];
+            treeReason = error?.protectReason || '子会话查询失败';
           }
           for (const d of descendants) knownIds.add(d.id);
 
-          let protectedReason = protectionReason(conv, id, excludeIds);
+          let protectedReason = protectionReason(conv, id, excludeIds) || treeReason;
           if (!protectedReason) {
             for (const d of descendants) {
               const childReason = protectionReason(d.conv, d.id, excludeIds);
@@ -600,7 +626,11 @@ class ArchiveCleanup {
               stage: 'rpc',
               error: error.message || '官方删除接口调用失败'
             });
-            continue;
+            if (target.isChild) {
+              // Keep the parent so the remaining child stays reachable and can be retried later.
+              failed.push({ id: rootId, stage: 'children', error: '关联子会话删除失败，已保留父会话' });
+            }
+            break;
           }
 
           const dbGone = await this._waitPrimaryDbGone(target.id, dirs);
@@ -648,10 +678,13 @@ class ArchiveCleanup {
         }
       }
 
-      if ((deletedConversations > 0 || deletedOrphans > 0) && this.events?.log) {
+      const anyDeleted = deletedConversations > 0 || deletedChildren > 0 || deletedOrphans > 0;
+      if (anyDeleted && this.events?.log) {
         const parts = [];
         if (deletedConversations > 0) {
           parts.push(`${deletedConversations} 个已归档会话${deletedChildren > 0 ? `（含 ${deletedChildren} 个子会话）` : ''}`);
+        } else if (deletedChildren > 0) {
+          parts.push(`${deletedChildren} 个子会话（父会话已保留）`);
         }
         if (deletedOrphans > 0) {
           parts.push(`${deletedOrphans} 个孤儿产物目录`);
@@ -660,7 +693,6 @@ class ArchiveCleanup {
         this.events.log('SYSTEM', `彻底清理完成：已删除 ${parts.join('、')}，释放 ${formatBytes(freedBytes)}${warnText}`, 'tag-proxy');
       }
 
-      const anyDeleted = deletedConversations > 0 || deletedOrphans > 0;
       const allFailed = !anyDeleted && failed.length > 0;
       return {
         ok: !allFailed,

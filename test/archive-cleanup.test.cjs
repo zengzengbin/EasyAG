@@ -284,3 +284,140 @@ test('ArchiveCleanup deletes descendants first, removes residual brain/lock file
   assert.equal(usageAfter.summary.totalTokens, 2400);
   assert.ok(logs.some(line => line.includes('彻底清理完成')));
 });
+
+function makeTreeFixture(t, prefix) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  return tmp;
+}
+
+test('ArchiveCleanup treats a server that ignores parentConversationId as untrusted and never deletes unrelated conversations', async t => {
+  const tmp = makeTreeFixture(t, 'easyag-archive-cleanup-filter-');
+  const ROOT = 'aaaaaaaa-1111-1111-1111-aaaaaaaaaaaa';
+  const ACTIVE = 'bbbbbbbb-1111-1111-1111-bbbbbbbbbbbb';
+  const PINNED = 'cccccccc-1111-1111-1111-cccccccccccc';
+  for (const id of [ROOT, ACTIVE, PINNED]) writeSizedFile(path.join(tmp, 'conversations', `${id}.db`), 1000);
+  const all = [
+    { id: ROOT, annotations: { archived: true }, state: { runState: 'RUN_STATE_IDLE' } },
+    { id: ACTIVE, annotations: { archived: false }, state: { runState: 'RUN_STATE_IDLE' } },
+    { id: PINNED, annotations: { archived: false, pinned: true }, state: { runState: 'RUN_STATE_IDLE' } }
+  ];
+  const deleteCalls = [];
+  const svc = new ArchiveCleanup({
+    dataDir: tmp,
+    isRunning: () => true,
+    languageService: {
+      // Simulates a server that silently ignores the parent filter.
+      async listConversations() { return { conversations: all, nextPageToken: '' }; },
+      async deleteConversation(id) { deleteCalls.push(id); return {}; }
+    }
+  });
+
+  const list = await svc.listArchived();
+  assert.equal(list.ok, true);
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].protected, true);
+  assert.equal(list.items[0].protectedReason, '子会话校验失败');
+  assert.equal(list.items[0].childCount, 0);
+
+  const res = await svc.deleteSelected({ conversationIds: [ROOT] });
+  assert.equal(res.ok, false);
+  assert.deepEqual(deleteCalls, [], 'no conversation may be deleted when the child listing is untrusted');
+  assert.ok(res.failed.some(f => f.id === ROOT && f.stage === 'children'));
+});
+
+test('ArchiveCleanup keeps the parent when a child deletion fails', async t => {
+  const tmp = makeTreeFixture(t, 'easyag-archive-cleanup-childfail-');
+  const ROOT = 'aaaaaaaa-2222-2222-2222-aaaaaaaaaaaa';
+  const CHILD_OK = 'bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb';
+  const CHILD_BAD = 'cccccccc-2222-2222-2222-cccccccccccc';
+  for (const id of [ROOT, CHILD_OK, CHILD_BAD]) writeSizedFile(path.join(tmp, 'conversations', `${id}.db`), 1000);
+  const deleteCalls = [];
+  const svc = new ArchiveCleanup({
+    dataDir: tmp,
+    isRunning: () => true,
+    languageService: {
+      async listConversations({ parentConversationId }) {
+        if (!parentConversationId) {
+          return { conversations: [{ id: ROOT, annotations: { archived: true }, state: { runState: 'RUN_STATE_IDLE' } }] };
+        }
+        if (parentConversationId === ROOT) {
+          return {
+            conversations: [
+              { id: CHILD_BAD, metadata: { parentConversationId: ROOT }, state: { runState: 'RUN_STATE_IDLE' } },
+              { id: CHILD_OK, metadata: { parentConversationId: ROOT }, state: { runState: 'RUN_STATE_IDLE' } }
+            ]
+          };
+        }
+        return { conversations: [] };
+      },
+      async deleteConversation(id) {
+        deleteCalls.push(id);
+        if (id === CHILD_BAD) throw new Error('rpc boom');
+        fs.rmSync(path.join(tmp, 'conversations', `${id}.db`), { force: true });
+        return {};
+      }
+    }
+  });
+
+  const res = await svc.deleteSelected({ conversationIds: [ROOT] });
+  assert.deepEqual(deleteCalls, [CHILD_OK, CHILD_BAD], 'stops before deleting the root');
+  assert.equal(fs.existsSync(path.join(tmp, 'conversations', `${ROOT}.db`)), true);
+  assert.equal(fs.existsSync(path.join(tmp, 'conversations', `${CHILD_BAD}.db`)), true);
+  assert.equal(res.deletedConversations, 0);
+  assert.equal(res.deletedChildren, 1);
+  assert.equal(res.ok, true);
+  assert.equal(res.partial, true);
+  assert.ok(res.failed.some(f => f.id === CHILD_BAD && f.stage === 'rpc'));
+  assert.ok(res.failed.some(f => f.id === ROOT && f.stage === 'children' && /保留父会话/.test(f.error)));
+});
+
+test('ArchiveCleanup refuses to delete trees whose descendants exceed the enumeration limits', async t => {
+  const tmp = makeTreeFixture(t, 'easyag-archive-cleanup-limit-');
+  const WIDE = 'aaaaaaaa-3333-3333-3333-aaaaaaaaaaaa';
+  const DEEP = 'bbbbbbbb-3333-3333-3333-bbbbbbbbbbbb';
+  writeSizedFile(path.join(tmp, 'conversations', `${WIDE}.db`), 1000);
+  writeSizedFile(path.join(tmp, 'conversations', `${DEEP}.db`), 1000);
+  const guid = (tag, n) => `${tag}-0000-0000-0000-${String(n).padStart(12, '0')}`;
+  const wideChildren = Array.from({ length: 101 }, (_, i) => ({
+    id: guid('dddddddd', i), metadata: { parentConversationId: WIDE }, state: { runState: 'RUN_STATE_IDLE' }
+  }));
+  // DEEP chain: DEEP -> L1 -> ... -> L7 (7 levels below root, limit is 6)
+  const chain = [DEEP, ...Array.from({ length: 7 }, (_, i) => guid('eeeeeeee', i + 1))];
+  const deleteCalls = [];
+  const svc = new ArchiveCleanup({
+    dataDir: tmp,
+    isRunning: () => true,
+    languageService: {
+      async listConversations({ parentConversationId }) {
+        if (!parentConversationId) {
+          return {
+            conversations: [
+              { id: WIDE, annotations: { archived: true }, state: { runState: 'RUN_STATE_IDLE' } },
+              { id: DEEP, annotations: { archived: true }, state: { runState: 'RUN_STATE_IDLE' } }
+            ]
+          };
+        }
+        if (parentConversationId === WIDE) return { conversations: wideChildren };
+        const idx = chain.indexOf(parentConversationId);
+        if (idx >= 0 && idx < chain.length - 1) {
+          return { conversations: [{ id: chain[idx + 1], metadata: { parentConversationId }, state: { runState: 'RUN_STATE_IDLE' } }] };
+        }
+        return { conversations: [] };
+      },
+      async deleteConversation(id) { deleteCalls.push(id); return {}; }
+    }
+  });
+
+  const list = await svc.listArchived();
+  const byId = new Map(list.items.map(i => [i.id, i]));
+  assert.equal(byId.get(WIDE).protected, true);
+  assert.equal(byId.get(WIDE).protectedReason, '子会话过多');
+  assert.equal(byId.get(DEEP).protected, true);
+  assert.equal(byId.get(DEEP).protectedReason, '子会话层级过深');
+
+  const res = await svc.deleteSelected({ conversationIds: [WIDE, DEEP] });
+  assert.equal(res.ok, false);
+  assert.deepEqual(deleteCalls, []);
+  assert.equal(res.failed.filter(f => f.stage === 'children').length, 2);
+});
