@@ -15,6 +15,8 @@ function writeSizedFile(filePath, bytes, mtimeMs = null) {
   if (mtimeMs !== null) {
     const dt = new Date(mtimeMs);
     fs.utimesSync(filePath, dt, dt);
+    // 父目录 mtime 也固定，避免真实当前时间晚于用例 fakeNow 后被误判为“新近修改”。
+    fs.utimesSync(path.dirname(filePath), dt, dt);
   }
 }
 

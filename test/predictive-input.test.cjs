@@ -29,6 +29,7 @@ test('normalizeEndpointUrl and sanitizeSuggestion clean model outputs and valida
   assert.equal(sanitizeSuggestion('<think>推理过程</think>\n"运行测试并同步到交付目录"'), '运行测试并同步到交付目录');
   assert.equal(sanitizeSuggestion('用户：「好，按方案 A 继续」\n第二行解释'), '好，按方案 A 继续');
   assert.equal(sanitizeSuggestion('`npm test`'), 'npm test');
+  assert.equal(sanitizeSuggestion('**好，先运行测试，通过后再同步交付。**'), '好，先运行测试，通过后再同步交付。');
   assert.equal(sanitizeSuggestion('NONE'), '');
   assert.equal(sanitizeSuggestion('<think>子 Agent 仍在运行，无需用户输入</think>\nNONE'), '');
   assert.equal(sanitizeSuggestion('"[NONE]"'), '');
@@ -239,6 +240,21 @@ test('PredictiveInput stores secret separately, caches per turnKey, and isolates
   assert.equal(lastPayload.reasoning_effort, 'none');
   assert.equal(lastPayload.max_tokens, 120);
   assert.equal(connTest.sample, '好，运行浏览器回归测试');
+
+  const truncated = new PredictiveInput({
+    dataDir: tmp,
+    settings,
+    languageService: fakeLs,
+    events: { log() {}, publish() {} },
+    transport: async () => ({
+      status: 200,
+      data: { choices: [{ finish_reason: 'length', message: { content: '行，第1项顺手做了，抽 key 让' } }] },
+      text: ''
+    })
+  });
+  const cut = await truncated.testConnection();
+  assert.equal(cut.ok, false, 'Length-truncated half sentence is never shown');
+  assert.match(cut.error, /耗尽输出长度/);
 
   service.clearApiKey();
   assert.equal(service.keyStatus().predictiveKeyConfigured, false);

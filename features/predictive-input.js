@@ -64,6 +64,7 @@ function sanitizeSuggestion(raw) {
   const firstLine = text.split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
   text = firstLine
     .replace(/^(?:用户|建议|预测|下一步|回复|User|Prompt|Suggestion|Next)\s*[:：]\s*/i, '')
+    .replace(/\*\*|__/g, '')
     .replace(/^[-*•>\d.)\s]+/, '')
     .replace(/^["'“”‘’「」『』`]+|["'“”‘’「」『』`]+$/g, '')
     .replace(/\s+/g, ' ')
@@ -412,7 +413,8 @@ class PredictiveInput {
     }
     const choice = response.data?.choices?.[0];
     const raw = choice?.message?.content;
-    if ((raw === null || raw === '') && choice?.finish_reason === 'length') {
+    if (choice?.finish_reason === 'length') {
+      // 思考型模型可能把输出长度耗在推理上，只留半句；半句预测不上屏。
       throw new Error('预测模型思考过程耗尽输出长度，建议调低思考强度');
     }
     if (typeof raw !== 'string') throw new Error('预测模型返回格式不支持');
