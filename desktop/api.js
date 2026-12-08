@@ -110,7 +110,7 @@ function createApi(app) {
         return json(response, { ok: true, path: targetPath, settings: app.settings.get(), status: app.status() });
       }
       if (method === 'POST' && route === '/api/launch') {
-        const result = await app.session.launch();
+        const result = await (app.launch ? app.launch() : app.session.launch());
         return json(response, result, result.ok ? 200 : 409);
       }
       if (method === 'GET' && route === '/api/accounts') {
@@ -147,6 +147,7 @@ function createApi(app) {
         return json(response, result, result.ok ? 200 : 400);
       }
       if (method === 'POST' && route === '/api/accounts/capture') {
+        if (app.status?.().switching) return json(response, { ok: false, error: '正在切换账号，请稍后再试', code: 'BUSY' }, 409);
         const data = await readBody(request);
         return json(response, await app.accounts.capture(data.email));
       }
@@ -160,6 +161,7 @@ function createApi(app) {
         return json(response, result, result.ok ? 200 : 409);
       }
       if (method === 'POST' && route === '/api/accounts/remove') {
+        if (app.status?.().switching) return json(response, { ok: false, error: '正在切换账号，请稍后再试', code: 'BUSY' }, 409);
         const data = await readBody(request);
         const result = await app.accounts.remove(data.id);
         if (result.ok) app.quotaRemote.forget(result.email);
@@ -170,6 +172,7 @@ function createApi(app) {
         return json(response, { ok: true, path: await app.host.browseAccountFile({ mode: data.mode, email: data.email }) });
       }
       if (method === 'POST' && route === '/api/accounts/import') {
+        if (app.status?.().switching) return json(response, { ok: false, error: '正在切换账号，请稍后再试', code: 'BUSY' }, 409);
         const data = await readBody(request);
         return json(response, await app.accounts.importFrom(data.path));
       }
@@ -178,7 +181,7 @@ function createApi(app) {
         return json(response, await app.accounts.exportTo(data.id, data.path));
       }
       if (method === 'POST' && route === '/api/clean-and-launch') {
-        const result = await app.session.cleanAndLaunch();
+        const result = await (app.cleanAndLaunch ? app.cleanAndLaunch() : app.session.cleanAndLaunch());
         return json(response, result, result.ok ? 200 : 409);
       }
       if (method === 'POST' && route === '/api/theme') {

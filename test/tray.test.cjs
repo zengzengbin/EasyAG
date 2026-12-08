@@ -67,17 +67,47 @@ test('a failed tray switch reports back through a notice and leaves no switch ru
   assert.equal(notices.length, 2);
 });
 
-test('only one account switch runs at a time', async t => {
+test('only one account switch runs at a time, and manual launch is blocked during credential write', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-tray-'));
   const app = createApplication({ rootDir: path.resolve(__dirname, '..'), dataDir, native: true, testMode: true });
   t.after(async () => { await app.close('test'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   let release;
   app.accounts.list = async () => ({ supported: true, current: null, accounts: [{ id: 'a', email: 'a@x.com', active: false }], errors: [] });
   app.accounts.switchTo = () => new Promise(resolve => { release = () => resolve({ ok: true, email: 'a@x.com' }); });
+  app.session.launch = async () => ({ ok: true, target: 'hub' });
   const first = app.switchAccount('a');
   for (let i = 0; i < 50 && !release; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  // cleanStop has finished so session.phase is idle, yet switchTo is still writing credentials.
+  assert.equal(app.session.phase, 'idle');
+  assert.equal(app.status().switching, true);
   const second = await app.switchAccount('a');
   assert.equal(second.code, 'BUSY');
+  const prematureLaunch = await app.launch();
+  assert.equal(prematureLaunch.code, 'BUSY');
+  const prematureCleanLaunch = await app.cleanAndLaunch();
+  assert.equal(prematureCleanLaunch.code, 'BUSY');
   release();
   assert.equal((await first).ok, true);
+  assert.equal(app.status().switching, false);
+});
+
+test('switching account when Antigravity is idle launches it after credentials are written', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-switch-launch-'));
+  const app = createApplication({ rootDir: path.resolve(__dirname, '..'), dataDir, native: true, testMode: true });
+  t.after(async () => {
+    await app.close('test');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const steps = [];
+  app.accounts.list = async () => ({ supported: true, current: { email: 'old@x.com' }, accounts: [{ id: 'a', email: 'a@x.com', active: false }], errors: [] });
+  app.session.cleanStop = async reason => { steps.push(`cleanStop:${reason}`); app.session.phase = 'idle'; return { ok: true }; };
+  app.accounts.switchTo = async id => { steps.push(`switchTo:${id}`); return { ok: true, email: 'a@x.com' }; };
+  app.session.launch = async () => { steps.push('launch'); app.session.phase = 'running'; return { ok: true, target: 'hub' }; };
+
+  assert.equal(app.session.phase, 'idle');
+  const res = await app.switchAccount('a');
+  assert.equal(res.ok, true);
+  assert.equal(res.relaunched, true);
+  assert.equal(res.switchedEmail, 'a@x.com');
+  assert.deepEqual(steps, ['cleanStop:账号切换', 'switchTo:a', 'launch']);
 });

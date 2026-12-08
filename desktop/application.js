@@ -145,6 +145,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
         ...currentSettings, ...session.snapshot(), ...cdp.status, ...updater.currentState(),
         ...predictiveInput.keyStatus(),
         ...autoArchive.status(),
+        switching,
         dictEntries: Object.keys(dictionary).length,
         capabilities: active.capabilities || desktop.capabilities,
         targets: allTargets,
@@ -179,7 +180,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     },
     async configure(input) {
       const previous = settings.get();
-      assertLaunchSettingsMutable(input, previous, session.phase);
+      assertLaunchSettingsMutable(input, previous, switching ? 'cleaning' : session.phase);
       const next = settings.update(input);
       if (next.enableContextMonitor !== previous.enableContextMonitor) contextMonitor.reset();
       if (next.enablePredictiveInput !== previous.enablePredictiveInput
@@ -227,15 +228,29 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       }
       return next;
     },
+    async launch() {
+      if (switching) return { ok: false, error: '正在切换账号，请稍后再试', code: 'BUSY' };
+      return session.launch();
+    },
+    async cleanAndLaunch() {
+      if (switching) return { ok: false, error: '正在切换账号，请稍后再试', code: 'BUSY' };
+      return session.cleanAndLaunch();
+    },
     // Account switch orchestration: stop Antigravity (a live daemon would
-    // overwrite the credential back), apply the profile, relaunch if it ran.
-    // 面板和托盘都会调用这里，同一时间只允许一次切换。
+    // overwrite the credential back), apply the profile, then launch with it.
+    // 面板和托盘都会调用这里，同一时间只允许一次切换，期间锁住手动启动。
     async switchAccount(id) {
       if (switching || ['preparing', 'launching', 'cleaning'].includes(session.phase)) {
         return { ok: false, error: '正在启动或切换中，请稍后再试', code: 'BUSY' };
       }
       switching = true;
-      try { return await this.switchAccountNow(id); } finally { switching = false; }
+      events.publish({ ...session.snapshot(), switching: true });
+      try {
+        return await this.switchAccountNow(id);
+      } finally {
+        switching = false;
+        events.publish({ ...session.snapshot(), switching: false });
+      }
     },
     async switchAccountNow(id) {
       const state = await accounts.list();
@@ -243,17 +258,13 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       const target = state.accounts.find(account => account.id === id);
       if (!target) return { ok: false, error: '账号档案不存在', code: 'NOT_FOUND' };
       if (state.current?.email && state.current.email === target.email) return { ok: true, already: true, email: target.email };
-      const wasRunning = session.phase === 'running';
       const stopResult = await session.cleanStop('账号切换');
       if (!stopResult.ok && stopResult.code !== 'TARGET_NOT_FOUND') return stopResult;
       const result = await accounts.switchTo(id);
       if (!result.ok) return result;
-      if (wasRunning) {
-        const launched = await session.launch();
-        if (!launched.ok) return { ...launched, error: `账号已切换为 ${result.email}，但启动 Antigravity 失败: ${launched.error}` };
-        return { ...launched, switchedEmail: result.email };
-      }
-      return { ...result, ok: true };
+      const launched = await session.launch();
+      if (!launched.ok) return { ...launched, error: `账号已切换为 ${result.email}，但启动 Antigravity 失败: ${launched.error}` };
+      return { ...launched, relaunched: true, email: result.email, switchedEmail: result.email };
     },
     // 托盘确认框点了“是”之后由外壳发来；结果写日志，失败时弹提示框。
     async traySwitch(id) {

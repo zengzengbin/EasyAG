@@ -14,6 +14,9 @@ let lastPollPaused = false;
 let windowHidden = false;
 let launchPending = false;
 let cleanupPending = false;
+let switchingAccount = false;
+let serverSwitching = false;
+const isSwitching = () => switchingAccount || serverSwitching;
 let activeTarget = 'hub';
 let activeTargetName = 'Antigravity';
 let clientRunningState = false;
@@ -195,23 +198,25 @@ function updateProxyUi(enabled) {
 
 function renderPhase(next, targetName = activeTargetName) {
   phase = next;
-  document.body.dataset.uiState = next;
-  const busy = ['preparing', 'launching', 'cleaning'].includes(next);
-  const locked = busy || next === 'running';
+  const switchingNow = isSwitching();
+  const uiPhase = switchingNow && !['preparing', 'launching', 'cleaning'].includes(next) ? 'cleaning' : next;
+  document.body.dataset.uiState = uiPhase;
+  const busy = switchingNow || ['preparing', 'launching', 'cleaning'].includes(uiPhase);
+  const locked = busy || uiPhase === 'running';
   const button = element('launchBtn');
   button.disabled = busy;
-  button.title = next === 'running' ? '点击处理已有进程' : '';
+  button.title = !switchingNow && uiPhase === 'running' ? '点击处理已有进程' : '';
   button.classList.toggle('busy', busy);
   if (element('proxyToggle')) element('proxyToggle').disabled = locked;
   document.querySelectorAll('[data-target]').forEach(control => { control.disabled = locked; });
-  // 启动序列期间禁用账号切换，避免与进程清理竞争。
+  // 启动或切号序列期间禁用账号切换，避免与进程清理/凭据写入竞争。
   document.querySelectorAll('.account-item .account-btn').forEach(control => { control.disabled = busy; });
   const proxyEnabled = element('proxyToggle') ? element('proxyToggle').checked : true;
   document.querySelectorAll('[data-port]').forEach(control => { control.disabled = locked || !proxyEnabled; });
   element('proxyPortInput').disabled = locked || !proxyEnabled;
 
   const currentObj = currentTargets[activeTarget] || {};
-  const isMissing = !currentObj.exists && next === 'idle';
+  const isMissing = !switchingNow && !currentObj.exists && uiPhase === 'idle';
 
   if (isMissing) {
     setIcon(element('launchIcon'), 'alert');
@@ -222,15 +227,17 @@ function renderPhase(next, targetName = activeTargetName) {
   }
 
   button.style.color = '';
-  setIcon(element('launchIcon'), busy ? 'loader' : next === 'running' ? 'dot' : next === 'error' ? 'retry' : 'play');
-  element('launchText').textContent = {
-    preparing: proxyEnabled ? '正在准备代理环境…' : '正在准备启动环境…',
-    launching: `正在启动 ${targetName}…`,
-    cleaning: '正在清理并重新启动…',
-    running: `${targetName} 运行中`,
-    error: '启动失败，点击重试'
-  }[next] || `启动 ${targetName}`;
-  button.style.background = next === 'running' ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)' : '';
+  setIcon(element('launchIcon'), busy ? 'loader' : uiPhase === 'running' ? 'dot' : uiPhase === 'error' ? 'retry' : 'play');
+  element('launchText').textContent = switchingNow && uiPhase !== 'launching'
+    ? '正在切换账号并启动…'
+    : ({
+      preparing: proxyEnabled ? '正在准备代理环境…' : '正在准备启动环境…',
+      launching: `正在启动 ${targetName}…`,
+      cleaning: '正在清理并重新启动…',
+      running: `${targetName} 运行中`,
+      error: '启动失败，点击重试'
+    }[uiPhase] || `启动 ${targetName}`);
+  button.style.background = !switchingNow && uiPhase === 'running' ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)' : '';
 }
 
 
@@ -309,7 +316,9 @@ function renderStatus(status) {
   }
   renderPredictiveUi(status);
   renderAutoArchiveUi(status);
+  if (status.switching !== undefined) serverSwitching = Boolean(status.switching);
   if (status.phase && !(launchPending && status.phase === 'idle')) renderPhase(status.phase, activeTargetName);
+  else if (status.switching !== undefined && status.clientRunning === undefined) renderPhase(phase, activeTargetName);
   if (status.dictEntries !== undefined) {
     element('dictCountBadge').textContent = `· 已载入 ${status.dictEntries} 词条`;
   }
@@ -735,6 +744,7 @@ function persistSettings() {
 }
 
 async function launch() {
+  if (isSwitching()) return;
   if (phase === 'running') { showProcessModal(); return; }
   if (['preparing', 'launching', 'cleaning'].includes(phase) || cleanupPending) return;
   const currentObj = currentTargets[activeTarget] || {};
@@ -789,7 +799,7 @@ function dismissProcessModal() {
   if (!cleanupPending) element('processModal').style.display = 'none';
 }
 async function cleanProcesses() {
-  if (cleanupPending) return;
+  if (cleanupPending || isSwitching()) return;
   cleanupPending = true;
   element('processCleanBtn').disabled = true;
   element('processCancelBtn').disabled = true;
@@ -1091,7 +1101,7 @@ function buildAccountRow(account) {
     switchBtn.type = 'button';
     switchBtn.title = `切换到 ${label}`;
     switchBtn.setAttribute('aria-label', switchBtn.title);
-    switchBtn.disabled = ['preparing', 'launching', 'cleaning'].includes(phase);
+    switchBtn.disabled = isSwitching() || ['preparing', 'launching', 'cleaning'].includes(phase);
     switchBtn.addEventListener('click', () => switchAccount(account.id, account.email, accountAlias(account)));
     group.appendChild(switchBtn);
   }
@@ -1223,25 +1233,42 @@ async function editAccountMeta(account) {
 }
 
 async function switchAccount(id, email, alias) {
-  if (accountsBusy) return;
+  if (accountsBusy || isSwitching()) return;
   const label = alias ? `${alias}（${email}）` : email;
   const confirmed = await confirmDialog({
     title: '切换账号',
-    message: `切换到 ${label}？Antigravity 会先关闭，再用这个账号重新启动，对话记录会保留。`,
+    message: clientRunningState
+      ? `切换到 ${label}？${activeTargetName} 会先关闭，再用这个账号重新启动，对话记录会保留。`
+      : `切换到 ${label}？将写入该账号凭证并直接启动 ${activeTargetName}，对话记录会保留。`,
     confirmText: '切换'
   });
   // 等待确认期间可能已有别的账号操作或启动流程开始。
-  if (!confirmed || accountsBusy || ['preparing', 'launching', 'cleaning'].includes(phase)) return;
+  if (!confirmed || accountsBusy || isSwitching() || ['preparing', 'launching', 'cleaning'].includes(phase)) return;
   accountsBusy = true;
-  renderPhase('cleaning');
+  switchingAccount = true;
+  renderPhase(phase);
   try {
     const result = await api.switchAccount(id);
-    notify(result.already ? `账号 ${label} 已是当前登录` : `已切换到账号 ${label}，正在重新启动`);
+    if (result.relaunched) {
+      clientRunningState = true;
+      phase = 'running';
+    }
+    notify(result.already
+      ? `账号 ${label} 已是当前登录`
+      : (result.relaunched ? `已切换到账号 ${label}，正在启动 ${activeTargetName}` : `已切换到账号 ${label}`));
   } catch (error) {
-    report(error);
-    renderPhase('error');
+    report(error, { silent: ['PROXY_UNREACHABLE', 'TARGET_NOT_FOUND'].includes(error.code) });
+    if (error.code === 'PROXY_UNREACHABLE') showProxyModal(error.message);
+    else if (error.code === 'TARGET_NOT_FOUND') {
+      pathModalDismissed = false;
+      showPathModal(true, `无法启动 ${activeTargetName}`, error.message);
+    }
+    phase = 'error';
   } finally {
     accountsBusy = false;
+    switchingAccount = false;
+    serverSwitching = false;
+    renderPhase(phase);
   }
   // 必须在 busy 释放后刷新：loadAccounts 的 accountsBusy 守卫会吞掉操作期间的请求，
   // 否则切号后页面一直停留在打开工具时的账号（曾致当前账号指示卡死）。

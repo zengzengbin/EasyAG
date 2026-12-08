@@ -83,6 +83,8 @@ async function main() {
       }
     ]
   };
+  const sseClients = new Set();
+  let releaseSwitch = null;
   const server = http.createServer(async (req, res) => {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (!route.startsWith('/api/')) {
@@ -92,7 +94,13 @@ async function main() {
       res.end(fs.readFileSync(path.join(root, files[route])));
       return;
     }
-    if (route === '/api/events') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(': connected\n\n'); return; }
+    if (route === '/api/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(': connected\n\n');
+      sseClients.add(res);
+      req.on('close', () => sseClients.delete(res));
+      return;
+    }
     let body = '';
     for await (const chunk of req) body += chunk;
     const input = body ? JSON.parse(body) : {};
@@ -172,6 +180,11 @@ async function main() {
     if (route === '/api/clean-and-launch' && cleanupFails) { res.statusCode = 409; result = { ok: false, code: 'CLEANUP_FAILED', error: '进程未退出' }; }
     if (route === '/api/accounts') result = accountsState;
     if (route === '/api/accounts/switch') {
+      // Simulate cleanStop emitting phase:'idle' while switchTo is still writing credentials.
+      status.switching = true;
+      for (const client of sseClients) client.write(`data: ${JSON.stringify({ phase: 'idle', clientRunning: false, switching: true })}\n\n`);
+      await new Promise(resolve => { releaseSwitch = resolve; });
+      status.switching = false;
       accountsState.accounts[0].active = false;
       accountsState.accounts[1].active = true;
       accountsState.accounts[1].lastUsedAt = new Date().toISOString();
@@ -416,6 +429,11 @@ async function main() {
     await evaluate("document.querySelector('#accountList .account-item:not(.active) .account-switch').click()");
     await waitFor(formOpen);
     await click('formModalConfirm');
+    for (let i = 0; i < 40 && !releaseSwitch; i++) await sleep(25);
+    assert.equal(await evaluate("document.getElementById('launchBtn').disabled"), true, 'Launch button must stay locked during credential write even after cleanStop emits idle');
+    assert.match(await evaluate("document.getElementById('launchText').textContent"), /正在切换账号/);
+    releaseSwitch();
+    releaseSwitch = null;
     await waitFor("[...document.querySelectorAll('#consoleBox .log-line')].some(l => l.textContent.includes('已切换到账号'))");
     assert.ok(calls.some(call => call.route === '/api/accounts/switch' && call.input.id === 'second'));
     // 切号后面板必须刷新：顶栏与“当前”标记要跟着切到新账号（accountsBusy 守卫吞刷新曾致卡死）。
