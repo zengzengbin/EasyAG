@@ -23,7 +23,7 @@
 > EasyAG 是基于 MIT 开源项目 [EasyAntigravity](https://github.com/DSDS-CMHL/EasyAntigravity) 二次开发的 Windows 个人增强便携版，与 Google 官方无关。<br>
 > EasyAG is a Windows-only personal fork based on the MIT-licensed [EasyAntigravity](https://github.com/DSDS-CMHL/EasyAntigravity) project and is not affiliated with Google.
 
-![EasyAG v4.2.0 Dashboard](assets/screenshot-panel.png)
+![EasyAG v4.3.0 Dashboard](assets/screenshot-panel.png)
 
 <details>
 <summary>深色主题 / Dark Theme</summary>
@@ -44,6 +44,7 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 - **DPAPI 加密档案**：将当前登录的 Antigravity 账号加密保存到本地（`Windows CurrentUser DPAPI`），明文头仅存邮箱、别名、备注、时间戳与 `refreshHash`，Token 不落明文；兼容 AG 2.33+ 无内嵌邮箱的新版凭证。
 - **干净切换**：切换时自动停净 Antigravity 与后台语言服务（防止旧守护进程把旧凭证写回），写入目标凭证后自动重启。
 - **双池实时额度**：点击「刷新额度」按账号查询 `Claude/GPT 周 N%` 与 `Gemini 周 N%` 双框着色徽章，悬停可看 `5h` / `每周` 剩余百分比与重置时间；支持免 TUN 本地代理隧道，内置 60s 冷却保护，无后台轮询。
+- **托盘直接切换**：右键托盘图标 →「切换账号」，确认后自动停净并以新账号重启。
 - **导入与导出**：支持导出/导入账号 JSON 备份（**导出文件包含明文登录凭证，严禁分享给他人**）。
 
 #### 2. AG 聊天预测输入（Ghost Text）
@@ -55,12 +56,14 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 - **二级模型与近 30 天趋势**：按模型底座（如 `Gemini 4 Carbon`、`Claude Opus 5.5`）全量合并，点击模型行可展开 `XHigh / High / Medium / Low` 等思考强度二级分布；「按天汇总」展示近 30 天明细，支持面板顶栏吸顶与多级独立收起。
 
 #### 4. 可逆汉化与增量上下文圆环
-- **可逆中文界面**（桌面版）：通过 CDP 动态翻译 3,400+ 条界面词条，代码块与编辑区严格豁免；关闭开关即时还原英文，不修改任何安装文件。
+- **可逆中文界面**（桌面版）：通过 CDP 动态翻译 5,500 条界面词条，代码块与编辑区严格豁免；关闭开关即时还原英文，不修改任何安装文件。
 - **增量上下文圆环**（桌面版 & IDE 版）：8 条尾部锚点增量采样（稳态耗时约 `11ms`），实时展示上下文占用百分比、模型输出速度（`tok/s`）以及会话**自动压缩次数**（`已压缩 N 次`）。
 
 #### 5. 启动预检、闲置会话归档与进程治理
 - **免 TUN 代理与端口预检**：支持 `7890` / `7897` / `10808` 及自定义本地 HTTP 代理端口；启动前先 TCP 探测 `127.0.0.1:<端口>`（1s 超时），代理未开时立即弹窗拦截并提示本机可用端口。
 - **闲置会话自动软归档**：在「链路与界面」提供 `关闭（默认） / 7天 / 14天 / 30天` 四挡可选及「立即整理」按钮；仅在启动连接、切号重连或手动触发时调用官方本地 `ConversationService` 按最后更新时间软归档超期会话（无常驻后台轮询，强制豁免置顶、星标、运行中及当前正打开的对话，可在 AG「已归档」筛选中随时恢复，不影响持久化 Token 账本）。
+- **已归档会话彻底清理**：按磁盘占用列出已归档会话，手动勾选并二次确认后删除（置顶、星标、运行中与当前打开的会话受保护）。
+- **后台省内存**：窗口藏进托盘 3 分钟后释放界面进程内存，重新打开时自动重建。
 - **彻底退出清理与日志瘦身**：关闭主窗口默认驻留系统托盘；通过托盘「退出应用」退出时，连带清理同安装目录的 `Antigravity.exe`（含脱离父进程的孤儿 `sidecar_sdk`）与 `language_server*.exe`；仅在 AG 未运行时自动清理 `%APPDATA%\Antigravity\logs` 下超过 64MB 的 `.log` 文件。
 
 ### 明确不做
@@ -73,7 +76,7 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 
 ### 下载与安装
 
-1. 前往 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.2.0-windows-x64.zip`。
+1. 前往 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.3.0-windows-x64.zip`。
 2. 解压到任意可写目录（如 `D:\EasyAG`），**请勿直接在压缩包内双击运行**。
 3. 确认解压目录包含以下完整同级文件：
 
@@ -101,7 +104,7 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 1. 打开 EasyAG，选择启动目标（桌面版 / IDE 版）及本地代理端口（无代理环境可关闭「免 TUN 进程代理」）。
 2. 点击 **「启动 Antigravity」**，在 Antigravity 内完成 Google 账号登录。
 3. 回到 EasyAG「账号矩阵」，点击 **「保存当前」** 将该账号存为加密档案。
-4. 需要添加新账号时，点击 **「添加账号」** 按引导切换登录并保存；之后点账号右侧 `⇄` 即可一键切号，点底部 **「刷新额度」** 查看各账号周剩余百分比。
+4. 需要添加新账号时，点击 **「添加账号」** 按引导切换登录并保存；之后点账号右侧「切换」即可一键切号（也可右键托盘图标 →「切换账号」），点底部 **「刷新额度」** 查看各账号周剩余百分比。
 5. 如需启用聊天预测输入：展开「链路与界面」，点击「AG 聊天预测输入」右侧 **「设置」**，填入兼容接口地址、模型名与 API Key，点击「测试连接」通过后保存并打开开关即可。
 
 > **注意**：汉化、上下文圆环与聊天预测输入均需由 EasyAG 启动 Antigravity 才能挂载 CDP 注入；若 Antigravity 已在外部提前打开，请点击「清理并重新启动」。
@@ -152,6 +155,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 - **DPAPI-Encrypted Profiles**: Stores Antigravity login credentials encrypted under `Windows CurrentUser DPAPI`. Plaintext headers contain only email, alias, note, timestamps, and `refreshHash` — never raw tokens. Fully compatible with AG 2.33+ email-less credentials.
 - **Clean Switch Orchestration**: Automatically stops Antigravity and its background language server before writing the target credential (preventing live daemons from overwriting the token back), then relaunches Antigravity seamlessly.
 - **Dual-Pool Live Quota Chips**: Click **Refresh Quota (`刷新额度`)** to query each account's `Claude/GPT` and `Gemini` weekly remaining percentages with color-coded badges (`>50%` green / `20–50%` amber / `≤20%` red) and hover tooltips showing `5h` + `weekly` windows and reset times. Supports local HTTP CONNECT proxies and enforces a 60s cooldown with zero background polling.
+- **Tray Switching**: Right-click the tray icon, pick an account, confirm, and EasyAG restarts Antigravity with it.
 - **Profile Backup**: Import and export profiles as JSON (**exported JSON files contain live credentials — store them securely and never share them**).
 
 #### 2. Predictive Chat Input (Ghost Text)
@@ -163,12 +167,14 @@ cargo build --release --target x86_64-pc-windows-gnu
 - **2-Level Model & Effort Breakdown**: Aggregates usage by base model family (e.g., `Gemini 4 Carbon`, `Claude Opus 5.5`) with expandable reasoning-effort tiers (`XHigh / High / Medium / Low`), plus a recent 30-day daily summary and sticky collapsible headers.
 
 #### 4. Reversible Localization & Incremental Context Ring
-- **Reversible Chinese UI** (Desktop): Dynamically translates 3,400+ UI strings via CDP while strictly excluding code blocks, editors, and terminal areas; toggling off restores original English text instantly without touching installation files.
+- **Reversible Chinese UI** (Desktop): Dynamically translates 5,500 UI strings via CDP while strictly excluding code blocks, editors, and terminal areas; toggling off restores original English text instantly without touching installation files.
 - **Incremental Context Ring** (Desktop & IDE): Tail-anchored incremental trajectory sampling (~`11ms` steady-state) displaying context window usage %, generation speed (`tok/s`), and automatic **context compaction count**.
 
 #### 5. Launch Preflight, Auto-Archive & Process-Tree Hygiene
 - **TUN-Free Proxy & Port Preflight**: Passes local HTTP proxy flags (`7890` / `7897` / `10808` / custom) to Antigravity after verifying `127.0.0.1:<port>` via a 1s TCP preflight probe — blocking broken launches upfront if your proxy client isn't running.
 - **Optional Inactive Conversation Auto-Archive**: Choose `Off (default) / 7d / 14d / 30d` plus a one-click **Organize Now (`立即整理`)** action under *Network & UI*. Soft-archives inactive conversations via local `ConversationService` once on launch/account-switch without background polling — automatically protecting pinned, starred, running, and currently open chats (restorable anytime in AG's *Archived* filter without affecting the Token ledger).
+- **Archived Conversation Cleanup**: Lists archived conversations by disk usage and permanently deletes the ones you select, after a second confirmation; pinned, starred, running, and open chats are protected.
+- **Low Idle Memory**: The UI is released after 3 minutes in the tray and rebuilt when reopened.
 - **Complete Process-Tree Cleanup & Log Pruning**: Closing the main window minimizes EasyAG to the system tray; choosing **Quit** from the tray cleanly terminates `Antigravity.exe` (including orphaned `sidecar_sdk` workers) and `language_server*.exe` under the active installation path. Oversized direct `.log` files (`>64MB` in `%APPDATA%\Antigravity\logs`) are safely pruned only while Antigravity is not running.
 
 ### Explicit Non-Goals
@@ -181,7 +187,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ### Download & Installation
 
-1. Go to [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) and download `EasyAG-v4.2.0-windows-x64.zip`.
+1. Go to [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) and download `EasyAG-v4.3.0-windows-x64.zip`.
 2. Extract the archive to a writable directory (e.g., `D:\EasyAG`). **Do not run directly from inside the ZIP archive.**
 3. Keep all extracted files together in the same directory:
    - `EasyAntigravity.exe`, `WebView2Loader.dll`, `easyag-node.exe`, and `backend/` are required at runtime.
@@ -196,7 +202,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 1. Open EasyAG, pick your launch target (**Desktop** or **IDE**), and select your local proxy port (or disable **TUN-Free Proxy** for direct connections).
 2. Click **Launch Antigravity (`启动 Antigravity`)** and sign in to your Google account inside Antigravity.
 3. Return to EasyAG and click **Save Current (`保存当前`)** to encrypt and store the profile.
-4. Click **Add Account (`添加账号`)** to sign in to additional accounts and save them. Use `⇄` on any saved row to switch accounts in one click, or click **Refresh Quota (`刷新额度`)** to check weekly remaining quota.
+4. Click **Add Account (`添加账号`)** to sign in to additional accounts and save them. Click **Switch (`切换`)** on any saved row, or use the tray menu, to switch accounts in one click, or click **Refresh Quota (`刷新额度`)** to check weekly remaining quota.
 5. *(Optional)* Expand **Network & UI (`链路与界面`)** → click **Settings (`设置`)** next to Predictive Input to configure an OpenAI-compatible endpoint, test connectivity, and enable `Tab` ghost-text completions.
 
 > **Important**: Antigravity must be launched through EasyAG for CDP-based enhancements (localization, context ring, predictive input) to attach. If Antigravity is already running externally, click **Clean & Relaunch (`清理并重新启动`)**.

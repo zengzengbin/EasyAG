@@ -4,7 +4,7 @@ EasyAG 当前只发布 Windows 10/11 x64 便携包，不需要安装 Node.js、R
 
 ## 安装
 
-1. 从 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.2.0-windows-x64.zip`。
+1. 从 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.3.0-windows-x64.zip`。
 2. 解压到可写目录，例如 `D:\EasyAG`，不要直接在压缩包里运行。
 3. 确认 `EasyAntigravity.exe`、`WebView2Loader.dll`、`easyag-node.exe`、`backend\` 在同一目录。
 4. 双击 `EasyAntigravity.exe`。

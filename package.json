@@ -1,6 +1,6 @@
 {
   "name": "easyantigravity",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "edition": "lite",
   "description": "EasyAG: Antigravity multi-account launcher for Windows with live quota, predictive input, token ledger, localization and context ring",
   "main": "server.js",
