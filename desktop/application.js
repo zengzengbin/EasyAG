@@ -5,7 +5,7 @@ const { Events } = require('../core/events');
 const { Session } = require('../core/session');
 const { writeJson } = require('../core/storage');
 const { loadDictionary } = require('../features/i18n');
-const { Updater } = require('../features/updater');
+const { readJson } = require('../core/storage');
 const { Accounts } = require('../features/accounts');
 const { CdpHub } = require('../adapters/desktop/cdp');
 const { rendererSource } = require('../adapters/desktop/renderer');
@@ -22,12 +22,12 @@ const { AutoArchive } = require('../features/auto-archive');
 const { ArchiveCleanup } = require('../features/archive-cleanup');
 const { TokenUsage } = require('../features/token-usage');
 
-function createApplication({ rootDir, dataDir, native = false, testMode = false, fetchBytes, onClose = () => {} }) {
+function createApplication({ rootDir, dataDir, native = false, testMode = false, onClose = () => {} }) {
   fs.mkdirSync(dataDir, { recursive: true });
   const events = new Events(dataDir);
   const settings = createSettings(path.join(dataDir, 'settings.json'));
   const desktop = createDesktopAdapter(testMode);
-  let dictionary = loadDictionary(rootDir, dataDir);
+  let dictionary = loadDictionary(rootDir);
   const host = createHost({ native, testMode, events });
   // AG 2.34+ 移除了命令行 --csrf_token：会话令牌由 CdpHub 从 hub 页面读取后
   // 经此回调供给统计客户端（闭包惰性求值，metrics 触发时 cdp 已初始化）。
@@ -119,30 +119,17 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     autoArchive.stop();
     if (!testMode && settings.get().enableLogCleanup) void logCleanup.run();
   } });
-  const updater = new Updater({
-    rootDir, dataDir, settings, events,
-    ...(fetchBytes ? { fetchBytes } : {}),
-    onDictionaryUpdated: async () => {
-      dictionary = loadDictionary(app.rootDir, dataDir);
-      await cdp.refresh();
-      const count = Object.keys(dictionary).length;
-      events.publish({ dictEntries: count, ...updater.currentState() });
-      return count;
-    },
-    onRuntimeUpdated: async nextRoot => {
-      app.rootDir = nextRoot;
-    }
-  });
+  const { version, edition = 'lite' } = readJson(path.join(rootDir, 'package.json'), {});
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, archiveCleanup, updater, accounts, quotaRemote, tokenUsage,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, archiveCleanup, accounts, quotaRemote, tokenUsage,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};
       const active = session.activeTarget || (desktop.resolveTarget ? desktop.resolveTarget(currentSettings.targetApp, currentSettings) : { id: 'hub', name: 'Antigravity' });
       const bothInstalled = Boolean(allTargets.hub?.exists && allTargets.ide?.exists);
       return {
-        ...currentSettings, ...session.snapshot(), ...cdp.status, ...updater.currentState(),
+        ...currentSettings, ...session.snapshot(), ...cdp.status, version, edition,
         ...predictiveInput.keyStatus(),
         ...autoArchive.status(),
         switching,
@@ -155,7 +142,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
       };
     },
     async reloadDictionary() {
-      dictionary = loadDictionary(rootDir, dataDir);
+      dictionary = loadDictionary(rootDir);
       await cdp.refresh();
       const count = Object.keys(dictionary).length;
       events.publish({ dictEntries: count });

@@ -7,8 +7,6 @@ const { EventEmitter } = require('node:events');
 const { Session } = require('../core/session');
 const { writeJson } = require('../core/storage');
 const { normalizeSettings, assertLaunchSettingsMutable } = require('../core/settings');
-const { loadDictionary } = require('../features/i18n');
-const { Updater, sha256Hex, isAllowedRuntimePath, resolveRuntimeRoot } = require('../features/updater');
 
 function sessionFixture({ spawnError = false, alreadyRunning = false } = {}) {
   const calls = [];
@@ -203,99 +201,3 @@ test('Session supports selecting Antigravity IDE and handles target-specific lau
   assert.equal(session.phase, 'idle');
 });
 
-test('Hotfix dictionary overlays bundled entries and tolerates corrupted hotfix files', t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-dict-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const rootDir = path.join(temp, 'root');
-  const dataDir = path.join(temp, 'data');
-  writeJson(path.join(rootDir, 'dicts/ui_v2.json'), { Hello: '你好', World: '世界' });
-  writeJson(path.join(dataDir, 'hotfix/dicts/ui_v2.json'), { World: '新世界', Extra: '新增词条' });
-  const merged = loadDictionary(rootDir, dataDir);
-  assert.deepEqual(merged, { Hello: '你好', World: '新世界', Extra: '新增词条' });
-  fs.writeFileSync(path.join(dataDir, 'hotfix/dicts/ui_v2.json'), '{broken json');
-  assert.deepEqual(loadDictionary(rootDir, dataDir), { Hello: '你好', World: '世界' });
-});
-
-test('Installing a newer full package keeps its version above stale hot-update state', t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-updater-version-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const rootDir = path.join(temp, 'root');
-  const dataDir = path.join(temp, 'data');
-  writeJson(path.join(rootDir, 'package.json'), { version: '4.0.4', edition: 'lite' });
-  writeJson(path.join(dataDir, 'hotfix/update-state.json'), { runtimeVersion: '4.0.3', dictVersion: 'saved-dictionary' });
-  const updater = new Updater({ rootDir, dataDir });
-  assert.equal(updater.currentState().version, '4.0.4');
-  assert.equal(updater.currentState().dictVersion, 'saved-dictionary');
-  writeJson(path.join(dataDir, 'hotfix/update-state.json'), { runtimeVersion: '4.0.5' });
-  assert.equal(updater.currentState().version, '4.0.5');
-});
-
-test('Updater verifies SHA-256 for dictionary and runtime overlays and supports rollback', async t => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-updater-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
-  const rootDir = path.join(temp, 'root');
-  const dataDir = path.join(temp, 'data');
-  writeJson(path.join(rootDir, 'package.json'), { version: '4.0.0' });
-  fs.mkdirSync(path.join(rootDir, 'core'), { recursive: true });
-  fs.writeFileSync(path.join(rootDir, 'server.js'), '// bundled server\n');
-  writeJson(path.join(rootDir, 'dicts/ui_v2.json'), { Old: '旧词' });
-
-  const newDictBytes = Buffer.from(JSON.stringify({ Old: '新词', Added: '热更词' }), 'utf8');
-  const newServerBytes = Buffer.from('// overlay server v4.1.0\n', 'utf8');
-  const manifest = {
-    version: '4.1.0',
-    dictVersion: '2026-10-19',
-    dicts: {
-      'ui_v2.json': { url: 'https://update.test/dicts/ui_v2.json', sha256: sha256Hex(newDictBytes) }
-    },
-    runtime: {
-      version: '4.1.0',
-      files: {
-        'server.js': { url: 'https://update.test/server.js', sha256: sha256Hex(newServerBytes) }
-      }
-    }
-  };
-  const files = new Map([
-    ['https://update.test/manifest.json', Buffer.from(JSON.stringify(manifest), 'utf8')],
-    ['https://update.test/dicts/ui_v2.json', newDictBytes],
-    ['https://update.test/server.js', newServerBytes]
-  ]);
-
-  let reloadedCount = 0;
-  const updater = new Updater({
-    rootDir, dataDir,
-    settings: { get: () => ({ port: 7890 }) },
-    events: { log() {}, publish() {} },
-    fetchBytes: async url => {
-      if (!files.has(url)) throw new Error('404 ' + url);
-      return files.get(url);
-    },
-    onDictionaryUpdated: async () => {
-      reloadedCount = Object.keys(loadDictionary(rootDir, dataDir)).length;
-      return reloadedCount;
-    }
-  });
-
-  const res = await updater.checkAndApply({ manifestUrl: 'https://update.test/manifest.json' });
-  assert.equal(res.ok, true);
-  assert.equal(res.updated, true);
-  assert.equal(res.dictsUpdated, 1);
-  assert.equal(res.runtimeFilesUpdated, 1);
-  assert.equal(res.restartRequired, true);
-  assert.equal(reloadedCount, 2);
-  assert.equal(resolveRuntimeRoot(rootDir, dataDir), path.join(dataDir, 'runtime', 'current'));
-
-  // Simulate boot failure rollback
-  writeJson(path.join(dataDir, 'runtime/current/overlay-meta.json'), { version: '4.1.0', failedBoot: true });
-  assert.equal(resolveRuntimeRoot(rootDir, dataDir), rootDir, 'Failed overlay must automatically fall back to bundled root');
-
-  // Tampered SHA-256 must be rejected
-  files.set('https://update.test/dicts/ui_v2.json', Buffer.from('{"tampered":true}'));
-  manifest.dicts['ui_v2.json'].sha256 = 'a'.repeat(64);
-  files.set('https://update.test/manifest.json', Buffer.from(JSON.stringify(manifest), 'utf8'));
-  await assert.rejects(() => updater.checkAndApply({ manifestUrl: 'https://update.test/manifest.json' }), /SHA-256/);
-
-  assert.equal(isAllowedRuntimePath('features/i18n.js'), true);
-  assert.equal(isAllowedRuntimePath('../evil.js'), false);
-  assert.equal(isAllowedRuntimePath('assets/payload.exe'), false);
-});

@@ -15,21 +15,11 @@ function sanitizeEntries(source) {
   return clean;
 }
 
-function loadDictionary(rootDir, dataDir) {
+function loadDictionary(rootDir) {
   const dictionary = {};
   for (const name of DICT_FILES) {
     const file = path.join(rootDir, 'dicts', name);
     if (fs.existsSync(file)) Object.assign(dictionary, sanitizeEntries(readJson(file, {})));
-  }
-  if (dataDir) {
-    for (const name of DICT_FILES) {
-      const hotfixFile = path.join(dataDir, 'hotfix', 'dicts', name);
-      if (fs.existsSync(hotfixFile)) {
-        try {
-          Object.assign(dictionary, sanitizeEntries(readJson(hotfixFile, {})));
-        } catch { /* Corrupted hotfix dictionary must never break bundled startup. */ }
-      }
-    }
   }
   return dictionary;
 }

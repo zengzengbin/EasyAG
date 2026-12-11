@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-/** Explicit runtime resources for Lite base; includes package.json for version comparison during hot updates. */
+/** Explicit runtime resources for Lite base; package.json supplies the displayed version. */
 function copyBackendResources(root, destination) {
   fs.mkdirSync(destination, { recursive: true });
   for (const name of ['server.js', 'index.html', 'package.json', 'THIRD-PARTY-NOTICES.md', 'dicts', 'core', 'features', 'adapters', 'desktop', 'ui']) {

@@ -3,7 +3,6 @@ EasyAntigravity.exe
 EasyAntigravity-dist/
 EasyAntigravity*.zip
 *.zip
-scripts/resident/*.exe
 
 # Temp/test files
 _dom_probe*.js
@@ -22,9 +21,6 @@ upstream-antigravity-proxy/
 .reference/
 EasyAntigravity-dist/
 EasyAntigravity-v*-win-x64/
-Agentguard-dev/*
-!Agentguard-dev/src/
-!Agentguard-dev/src/**
 
 # OS files
 Thumbs.db
