@@ -68,7 +68,12 @@ function installI18n(window, document, dictionary, enabled) {
       if (template && typeof dictionary[action] === 'string') return fill(template, { key: shortcut[2], action: dictionary[action] });
     }
     const composed = [
-      [/^Show (\d+) More$/, 'Show {count} More', 'count'],
+      [/^Show (\d+) [Mm]ore$/, 'Show {count} More', 'count'],
+      [/^Show all \((\d+)\)$/, 'Show all ({count})', 'count'],
+      [/^Show more \((\d+)\)$/, 'Show more ({count})', 'count'],
+      [/^Show submitted \((\d+)\)$/, 'Show submitted ({count})', 'count'],
+      [/^Showing all (\d+) instances$/, 'Showing all {total} instances', 'total'],
+      [/^Project: (.+)$/, 'Project: {name}', 'name'],
       [/^Your plan: (.+)$/, 'Your plan: {plan}', 'plan'],
       [/^Available AI credits: ([\d,.]+)$/, 'Available AI credits: {n}', 'n'],
       [/^Send feedback as (\S+@\S+)$/, 'Send feedback as {email}', 'email']
@@ -76,6 +81,34 @@ function installI18n(window, document, dictionary, enabled) {
     for (const [pattern, template, name] of composed) {
       const match = key.match(pattern);
       if (match && dictionary[template]) return fill(dictionary[template], { [name]: match[1] });
+    }
+    const pairMatch = [
+      [/^No more older messages, showing (\d+) of (\d+)$/, 'No more older messages, showing {current} of {total}', 'current', 'total'],
+      [/^Searching older messages…, showing (\d+) of (\d+)$/, 'Searching older messages…, showing {current} of {total}', 'current', 'total'],
+      [/^Show in Sidebar \((\d+)\/(\d+)\)$/, 'Show in Sidebar ({filtered}/{total})', 'filtered', 'total'],
+      [/^Showing (\d+) of (\d+) instances$/, 'Showing {visible} of {total} instances', 'visible', 'total']
+    ];
+    for (const [pattern, template, first, second] of pairMatch) {
+      const match = key.match(pattern);
+      if (match && dictionary[template]) return fill(dictionary[template], { [first]: match[1], [second]: match[2] });
+    }
+    const presetStatus = key.match(/^Agent permissions preset: ([^,]+), (.+)$/);
+    if (presetStatus && dictionary['Agent permissions preset: {preset}, {reason}'] && typeof dictionary[presetStatus[2]] === 'string') {
+      const preset = typeof dictionary[presetStatus[1]] === 'string' ? dictionary[presetStatus[1]] : presetStatus[1];
+      return fill(dictionary['Agent permissions preset: {preset}, {reason}'], { preset, reason: dictionary[presetStatus[2]] });
+    }
+    const elapsed = key.match(/^(Worked|Running) for (\d+[dhms](?: \d+[dhms])*)(?: · (\d+) updates?)?$/);
+    if (elapsed) {
+      const unitMap = { d: '天', h: '小时', m: '分', s: '秒' };
+      const formatDuration = raw => raw.split(' ').map(part => {
+        const [, num, unit] = part.match(/^(\d+)([dhms])$/);
+        return `${num} ${unitMap[unit]}`;
+      }).join(' ');
+      if (elapsed[1] === 'Worked' && elapsed[3] && dictionary['Worked for {duration} · {count} updates']) {
+        return fill(dictionary['Worked for {duration} · {count} updates'], { duration: formatDuration(elapsed[2]), count: elapsed[3] });
+      }
+      const template = dictionary[elapsed[1] + ' for {duration}'];
+      if (!elapsed[3] && template) return fill(template, { duration: formatDuration(elapsed[2]) });
     }
     const quota = key.match(/^(You have used some of your (?:weekly|5-hour) limit, it will fully refresh in )(.+)\.$/);
     if (!quota) return null;

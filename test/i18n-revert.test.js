@@ -121,6 +121,60 @@ assert.deepEqual(composedNodes.map(node => node.nodeValue), [
 ]);
 window.__easyagI18n.dispose();
 assert.equal(composedNodes[0].nodeValue, 'Show 26 More');
+
+// AG 2.42 静态词条与新增动态模板：变量原样保留，未知结构与代码区保持原文。
+const ag242Nodes = [
+  text('Application Menu', body),
+  text('You said', body),
+  text('Agent working', body),
+  text('Scroll to Top', body),
+  text('Replace Skill', body),
+  text('Show 5 more', body),
+  text('Show all (12)', body),
+  text('Show more (4)', body),
+  text('Show submitted (2)', body),
+  text('Show in Sidebar (3/10)', body),
+  text('Showing all 8 instances', body),
+  text('Showing 3 of 8 instances', body),
+  text('Project: easyantigravity_improve', body),
+  text('No more older messages, showing 19 of 19', body),
+  text('Searching older messages…, showing 5 of 20', body),
+  text('Agent permissions preset: Turbo, Permissions cannot be changed while the agent is running', body),
+  text('Agent permissions preset: Turbo, Unknown reason', body),
+  text('Worked for 50s', body),
+  text('Worked for 2m 15s · 3 updates', body),
+  text('Running for 1h 5m', body),
+  text('Worked for a while', body),
+  text('Worked for 50s', code)
+];
+nodes.push(...ag242Nodes);
+installI18n(window, document, dictionary, true);
+assert.deepEqual(ag242Nodes.map(node => node.nodeValue), [
+  '应用菜单',
+  '您说',
+  '智能体正在工作',
+  '滚动到顶部',
+  '替换技能',
+  '再显示 5 项',
+  '显示全部（12）',
+  '显示更多（4）',
+  '显示已提交内容（2）',
+  '在边栏中显示（3/10）',
+  '已显示全部 8 个实例',
+  '已显示 3 个实例，共 8 个',
+  '项目：easyantigravity_improve',
+  '没有更多较早的消息，已显示 19 条，共 19 条',
+  '正在搜索较早的消息…已显示 5 条，共 20 条',
+  '智能体权限预设：高速，智能体正在运行时无法更改权限',
+  'Agent permissions preset: Turbo, Unknown reason',
+  '已工作 50 秒',
+  '已工作 2 分 15 秒 · 3 条更新',
+  '已运行 1 小时 5 分',
+  'Worked for a while',
+  'Worked for 50s'
+]);
+window.__easyagI18n.dispose();
+assert.equal(ag242Nodes[17].nodeValue, 'Worked for 50s');
 const { rendererSource, disposeSource } = require('../adapters/desktop/renderer');
 const mounts = [];
 const frameWindow = { MutationObserver: Observer, NodeFilter: { SHOW_TEXT: 4 } };
