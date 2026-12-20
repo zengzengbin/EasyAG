@@ -1,4 +1,6 @@
-# EasyAG 便携版说明（Windows x64）
+# EasyAG v4.4.0 便携版说明（历史回退）
+
+v5 使用独立的 Rust 便携目录。安装和运行说明见 [README](../README.md)。以下步骤仅适用于回退至 v4.4.0。
 
 EasyAG 当前只发布 Windows 10/11 x64 便携包，不需要安装 Node.js、Rust 或 Python。
 

@@ -1,0 +1,12 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const config = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
+assert.deepEqual(config.bundle.externalBin, [], 'v5 must not declare a Node sidecar');
+assert.deepEqual(config.bundle.resources, {}, 'v5 must not package the legacy backend directory');
+const prepare = fs.readFileSync(path.join(root, 'scripts/prepare-tauri.cjs'), 'utf8');
+assert.ok(!prepare.includes('easyag-node'), 'prepare script must not bundle Node');
+const main = fs.readFileSync(path.join(root, 'src-tauri/src/main.rs'), 'utf8');
+assert.ok(!main.includes('start_backend'), 'Rust shell must not start the legacy backend');
+console.log('PASS: Rust-only runtime configuration');

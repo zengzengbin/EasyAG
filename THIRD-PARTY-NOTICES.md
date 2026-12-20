@@ -6,9 +6,9 @@ Source: https://github.com/YOU-SHOULD-KNOW-ME/antigrative-dashboard
 
 Reference commit: 899a7984edbd43cc7a366a67936e80d30c2050cd
 
-Process/socket parsing and local composer geometry checks in
-`adapters/desktop/language-service-discovery.js` and `features/context-widget.js`
-are adapted from this project. EasyAG does not bundle its installer, SDK or plugin runtime.
+Process/socket parsing in `src-tauri/src/backend/process_control.rs` and local
+composer geometry checks in `features/context-widget.js` are adapted from this
+project. EasyAG does not bundle its installer, SDK or plugin runtime.
 
 MIT License
 
@@ -94,10 +94,10 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Node.js runtime
+## Rust ecosystem
 
-EasyAG bundles Node.js v22.23.4 as `easyag-node.exe` so end users do not need
-to install Node.js separately. The Node.js license and its bundled third-party
-notices are included in `NODE-LICENSE.txt` in the release package and are also
-available at:
-https://github.com/nodejs/node/blob/v22.23.4/LICENSE
+EasyAG v5 uses Tauri and Rust crates including tokio, reqwest, rustls, serde,
+chrono, regex, sha2, uuid, dirs, windows, and tokio-tungstenite. These components
+remain under their respective MIT/Apache-2.0/BSD licenses. The exact versions are
+recorded in `src-tauri/Cargo.lock`; license texts are available from each crate's
+registry source. EasyAG v5 does not bundle a Node.js runtime.

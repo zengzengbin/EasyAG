@@ -1,4 +1,4 @@
-const { getJson } = require('../adapters/desktop/cdp');
+const { getJson } = require('./helpers/cdp.cjs');
 
 // DevToolsActivePort can be written before a cold-started browser serves pages.
 async function waitForBrowserPage(port, browser, timeoutMs = 20000) {

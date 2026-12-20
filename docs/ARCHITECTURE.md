@@ -1,4 +1,6 @@
-# EasyAG 桌面架构
+# 旧版桌面架构（历史参考）
+
+当前 Windows 原生版请参阅 [EasyAG v5 Rust 重构方案](RUST-REWRITE.md)。下文保留旧版设计，不适用于 v5。
 
 ## 定位与范围
 

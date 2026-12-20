@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "EasyAntigravity",
-  "version": "4.4.0",
+  "version": "5.0.0",
   "identifier": "com.easyag.launcher.tauri",
   "build": {
     "frontendDist": "../src"
@@ -30,12 +30,8 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
-    "externalBin": [
-      "binaries/easyag-node"
-    ],
-    "resources": {
-      "backend/": "backend/"
-    },
+    "externalBin": [],
+    "resources": {},
     "macOS": {
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-",

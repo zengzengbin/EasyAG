@@ -1,6 +1,7 @@
 # Build outputs
 EasyAntigravity.exe
 EasyAntigravity-dist/
+dist-tauri/
 EasyAntigravity*.zip
 *.zip
 
@@ -31,6 +32,7 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/backend/
 src-tauri/binaries/easyag-node-*
+/src/
 easyag.log*
 settings.json
 

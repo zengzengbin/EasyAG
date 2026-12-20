@@ -1,28 +1,4 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { readJson } = require('../core/storage');
-
-const DICT_FILES = ['ui_v2.json', 'common.json'];
-
-function sanitizeEntries(source) {
-  const clean = {};
-  if (!source || typeof source !== 'object' || Array.isArray(source)) return clean;
-  for (const [key, value] of Object.entries(source)) {
-    if (typeof key === 'string' && typeof value === 'string' && key.length <= 2000 && value.length <= 2000) {
-      clean[key] = value;
-    }
-  }
-  return clean;
-}
-
-function loadDictionary(rootDir) {
-  const dictionary = {};
-  for (const name of DICT_FILES) {
-    const file = path.join(rootDir, 'dicts', name);
-    if (fs.existsSync(file)) Object.assign(dictionary, sanitizeEntries(readJson(file, {})));
-  }
-  return dictionary;
-}
+// Browser-side AG renderer injection. Keep this file free of Node/module globals.
 
 // This function also runs inside the AG renderer; keep it independent of Node and module globals.
 function installI18n(window, document, dictionary, enabled) {
@@ -257,4 +233,4 @@ function installI18n(window, document, dictionary, enabled) {
   return runtime;
 }
 
-module.exports = { DICT_FILES, loadDictionary, installI18n };
+module.exports = { installI18n };

@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { CdpConnection } = require('../adapters/desktop/cdp');
+const { CdpConnection } = require('../test/helpers/cdp.cjs');
 const { loadDictionary } = require('../features/i18n');
 
 // 与 installI18n 相同的忽略规则 + 英文 UI 文案判定。

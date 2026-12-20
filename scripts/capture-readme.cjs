@@ -5,7 +5,7 @@ const os = require('node:os');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { CdpConnection, getJson } = require('../adapters/desktop/cdp');
+const { CdpConnection, getJson } = require('../test/helpers/cdp.cjs');
 const { installContextWidget } = require('../features/context-widget');
 const { loadDictionary } = require('../features/i18n');
 

@@ -1,6 +1,6 @@
 [package]
 name = "easyantigravity"
-version = "4.4.0"
+version = "5.0.0"
 edition = "2021"
 description = "EasyAntigravity Lite - TUN-free process proxy, reversible DOM localization and context ring"
 
@@ -10,8 +10,46 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "process", "io-util", "net", "signal"] }
+tokio-tungstenite = "0.28"
+futures-util = { version = "0.3", features = ["sink"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "socks", "http2"] }
+sha2 = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["clock"] }
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+dirs = "6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+  "Win32_System_SystemInformation",
+  "Win32_System_Registry",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_Networking_WinSock",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Memory",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant"
+] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

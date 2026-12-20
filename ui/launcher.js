@@ -1,4 +1,4 @@
-import { api } from './api.js';
+import { api, subscribeEvents } from './api.js';
 import { openDialog, confirmDialog, openMenu, closeMenu, toast, setupDialogs } from './dialog.js';
 import { icon, setIcon, hydrateIcons } from './icons.js';
 
@@ -2232,15 +2232,14 @@ async function init() {
   void loadAccounts();
   void loadSkillUsage();
   void loadTokenUsage();
-  stream = new EventSource('/api/events');
-  stream.onmessage = event => {
+  stream = subscribeEvents(event => {
     try {
       const message = JSON.parse(event.data);
       renderStatus(message);
       if (message.category) appendLog(message.category, message.message, message.cls, message.at);
       if (message.category === 'ACCOUNT' || message.quotaUpdated) void loadAccounts();
     } catch (error) { report(error); }
-  };
+  });
   document.addEventListener('visibilitychange', syncPolling);
   window.addEventListener('easyag-window', event => {
     windowHidden = Boolean(event.detail?.hidden);

@@ -1,7 +1,11 @@
 const assert = require('node:assert/strict');
-const { loadDictionary, installI18n } = require('../features/i18n');
+const { installI18n } = require('../features/i18n');
+const fs = require('node:fs');
 const path = require('node:path');
-const dictionary = loadDictionary(path.resolve(__dirname, '..'));
+const dictionary = Object.assign({},
+  JSON.parse(fs.readFileSync(path.resolve(__dirname, '../dicts/ui_v2.json'), 'utf8')),
+  JSON.parse(fs.readFileSync(path.resolve(__dirname, '../dicts/common.json'), 'utf8'))
+);
 assert.ok(Object.keys(dictionary).length > 3000);
 
 // Exercise the renderer function shipped by CDP, rather than a second implementation.
@@ -243,7 +247,7 @@ window.__easyagI18n.dispose();
 assert.equal(ag242SweepNodes[0].nodeValue, '15m ago');
 assert.equal(ag242SweepNodes[18].nodeValue, 'Select model, current: Gemini Neon High. Applies to /btw and messages sent after this turn');
 
-const { rendererSource, disposeSource } = require('../adapters/desktop/renderer');
+const { rendererSource, disposeSource } = require('./helpers/renderer.cjs');
 const mounts = [];
 const frameWindow = { MutationObserver: Observer, NodeFilter: { SHOW_TEXT: 4 } };
 frameWindow.top = frameWindow;

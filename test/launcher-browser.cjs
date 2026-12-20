@@ -7,7 +7,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { CdpConnection } = require('../adapters/desktop/cdp');
+const { CdpConnection } = require('./helpers/cdp.cjs');
 const { waitForBrowserPage } = require('./browser-ready.cjs');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 

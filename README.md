@@ -23,7 +23,7 @@
 > EasyAG 是基于 MIT 开源项目 [EasyAntigravity](https://github.com/DSDS-CMHL/EasyAntigravity) 二次开发的 Windows 个人增强便携版，与 Google 官方无关。<br>
 > EasyAG is a Windows-only personal fork based on the MIT-licensed [EasyAntigravity](https://github.com/DSDS-CMHL/EasyAntigravity) project and is not affiliated with Google.
 
-![EasyAG v4.4.0 Dashboard](assets/screenshot-panel.png)
+![EasyAG v5.0.0 Dashboard](assets/screenshot-panel.png)
 
 <details>
 <summary>深色主题 / Dark Theme</summary>
@@ -67,6 +67,8 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 - **后台省内存与窗口记忆**：默认 `1040×720` 并跨重启记住窗口大小/位置；最小化或关闭藏进托盘 30 秒后自动释放 WebView2 界面进程内存并修剪工作集，重新打开时自动重建。
 - **彻底退出清理与日志瘦身**：关闭主窗口默认驻留系统托盘；通过托盘「退出应用」退出时，连带清理同安装目录的 `Antigravity.exe`（含脱离父进程的孤儿 `sidecar_sdk`）与 `language_server*.exe`；仅在 AG 未运行时自动清理 `%APPDATA%\Antigravity\logs` 下超过 64MB 的 `.log` 文件。
 
+**EasyAG v5** 的后端已完全使用 Rust：账号凭据、进程管理、CDP、网络请求、统计与编排均不再依赖 Node。启动器面板仍通过 Tauri WebView 展示，以便保留现有桌面交互与 AG 页面增强能力。
+
 ### 明确不做
 
 - ❌ **不池化额度 / 不自动换号**：无额度耗尽自动 failover 或后台轮换。
@@ -77,26 +79,23 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 
 ### 下载与安装
 
-1. 前往 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.4.0-windows-x64.zip`。
+1. 从 [GitHub Releases](https://github.com/zengzengbin/EasyAG/releases/tag/v5.0.0) 下载 `EasyAG-5.0.0-windows-x64.zip`。
 2. 解压到任意可写目录（如 `D:\EasyAG`），**请勿直接在压缩包内双击运行**。
 3. 确认解压目录包含以下完整同级文件：
 
    ```text
    EasyAG/
    ├─ EasyAntigravity.exe
-   ├─ WebView2Loader.dll
-   ├─ easyag-node.exe
-   ├─ backend/
+   ├─ WebView2Loader.dll（如有）
    ├─ README.md
    ├─ RELEASE_NOTES.md
-   ├─ NODE-LICENSE.txt
    ├─ LICENSE
    └─ THIRD-PARTY-NOTICES.md
    ```
 
 4. 双击运行 `EasyAntigravity.exe`。
 
-> **运行环境要求**：Windows 10 / 11 x64，以及 Microsoft Edge WebView2 Runtime（Windows 10/11 通常已自带；若缺失请从 [微软官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。无需安装 Node.js、Rust 或 Python。请务必保留同级目录下的 `WebView2Loader.dll`。
+> **运行环境要求**：Windows 10 / 11 x64，以及 Microsoft Edge WebView2 Runtime（Windows 10/11 通常已自带；若缺失请从 [微软官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。无需安装 Node.js、Rust 或 Python。如果压缩包附带 `WebView2Loader.dll`，请保留在程序同级目录。
 >
 > **关于 SmartScreen 提示**：本开源便携包未做商业代码签名，首次运行若弹出 Windows SmartScreen 提示，可核对 Release 页面公布的 SHA-256 后点击「更多信息 → 仍要运行」。
 
@@ -127,6 +126,11 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 npm ci
 npm run check
 npm test
+
+# Rust 后端测试与原生构建（先准备嵌入的 WebView 资源）
+node scripts/prepare-tauri.cjs x86_64-pc-windows-gnu
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo build --release --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu
 
 # 运行真实 Edge 无头浏览器回归（启动器 / 桌面上下文与预测 / IDE Trusted Types）
 node test/launcher-browser.cjs "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
@@ -189,10 +193,10 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ### Download & Installation
 
-1. Go to [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) and download `EasyAG-v4.4.0-windows-x64.zip`.
+1. Download `EasyAG-5.0.0-windows-x64.zip` from [GitHub Releases](https://github.com/zengzengbin/EasyAG/releases/tag/v5.0.0).
 2. Extract the archive to a writable directory (e.g., `D:\EasyAG`). **Do not run directly from inside the ZIP archive.**
 3. Keep all extracted files together in the same directory:
-   - `EasyAntigravity.exe`, `WebView2Loader.dll`, `easyag-node.exe`, and `backend/` are required at runtime.
+   - Keep all extracted files together, including `WebView2Loader.dll` when supplied. No Node runtime or `backend/` directory is shipped.
 4. Launch `EasyAntigravity.exe`.
 
 > **System Requirements**: Windows 10 / 11 x64 and the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (preinstalled on most Windows 10/11 systems). No Node.js, Rust, or Python installation is needed.
@@ -225,6 +229,9 @@ Prerequisites: Node.js 22+, Rust toolchain (`x86_64-pc-windows-msvc` or `x86_64-
 npm ci
 npm run check
 npm test
+node scripts/prepare-tauri.cjs x86_64-pc-windows-gnu
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo build --release --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu
 node test/launcher-browser.cjs "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 node test/context-browser.cjs "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 node test/context-browser.cjs --ide "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
