@@ -24,6 +24,31 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Ensure WebView2 Runtime for the packaged app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-EasyAGWebViewVersion {
+            $key = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($root in 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE') {
+              $pv = Get-ItemPropertyValue -LiteralPath "$root\$key" -Name pv -ErrorAction SilentlyContinue
+              if ($pv -and [version]$pv -gt [version]'0.0.0.0') { return $pv }
+            }
+          }
+          $version = Get-EasyAGWebViewVersion
+          if (!$version) {
+            Write-Host 'WebView2 Runtime missing on runner, installing Microsoft Evergreen.'
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+            $signature = Get-AuthenticodeSignature -LiteralPath $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )CN=Microsoft Corporation(,|$)') {
+              throw 'Untrusted WebView2 bootstrapper'
+            }
+            $setup = Start-Process -FilePath $installer -ArgumentList '/silent','/install' -WindowStyle Hidden -PassThru -Wait
+            $version = Get-EasyAGWebViewVersion
+            if (!$version) { throw "WebView2 Runtime not found after installation (exit $($setup.ExitCode))" }
+          }
+          Write-Host "WebView2 Runtime $version"
       - name: Frontend checks and browser regression
         run: |
           npm ci

@@ -8,7 +8,7 @@ const { spawn, execFileSync } = require('node:child_process');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { CdpConnection, getJson } = require('./helpers/cdp.cjs');
 
-const executable = process.argv[2];
+const executable = process.argv[2] && path.resolve(process.argv[2]);
 assert.ok(executable && fs.existsSync(executable), 'Supply the built EasyAntigravity.exe');
 const directory = path.dirname(executable);
 assert.ok(!fs.existsSync(path.join(directory, 'easyag-node.exe')), 'Node sidecar must not be shipped');
@@ -25,10 +25,15 @@ async function debugPort() {
 
 async function launcherPage(port, child) {
   const deadline = Date.now() + 20000;
+  let diagnostic = 'no response';
   while (Date.now() < deadline) {
     assert.equal(child.exitCode, null, 'Rust app exited before WebView2 was ready');
-    const pages = await getJson(`http://127.0.0.1:${port}/json/list`).catch(() => []);
-    const page = pages.find(item => item.type === 'page' && /^https?:\/\/tauri\.localhost\//.test(item.url));
+    const pages = await getJson(`http://127.0.0.1:${port}/json/list`).catch(error => {
+      diagnostic = `CDP ${error.code || 'request failed'}`;
+      return null;
+    });
+    if (pages) diagnostic = `CDP responded with ${pages.length} targets`;
+    const page = pages?.find(item => item.type === 'page' && /^https?:\/\/tauri\.localhost\//.test(item.url));
     if (page?.webSocketDebuggerUrl) {
       const url = new URL(page.webSocketDebuggerUrl);
       assert.equal(url.protocol, 'ws:');
@@ -38,7 +43,7 @@ async function launcherPage(port, child) {
     }
     await sleep(100);
   }
-  throw new Error('Timed out waiting for the packaged Tauri launcher page');
+  throw new Error(`Timed out waiting for the packaged Tauri launcher page (${diagnostic})`);
 }
 
 async function evaluate(socket, expression) {
