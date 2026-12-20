@@ -5,8 +5,8 @@
 <h1 align="center">EasyAG</h1>
 
 <p align="center">
-  <strong>Antigravity 多账号一键切换 · 双池实时额度 · 聊天预测输入 · 本机 Token 账本 · 可逆汉化 · 上下文圆环</strong><br>
-  <strong>Multi-Account Switcher · Live Quota · Predictive Input · Token Ledger · Reversible Localization · Context Ring</strong><br>
+  <strong>Antigravity 多账号一键切换 · 双池实时额度 · Skill 统计 · 聊天预测输入 · 本机 Token 账本 · 可逆汉化 · 上下文圆环</strong><br>
+  <strong>Multi-Account Switcher · Live Quota · Skill Analytics · Predictive Input · Token Ledger · Reversible Localization · Context Ring</strong><br>
   Windows 10/11 x64 · Portable / 便携版
 </p>
 
@@ -23,7 +23,7 @@
 > EasyAG 是基于 MIT 开源项目 [EasyAntigravity](https://github.com/DSDS-CMHL/EasyAntigravity) 二次开发的 Windows 个人增强便携版，与 Google 官方无关。<br>
 > EasyAG is a Windows-only personal fork based on the MIT-licensed [EasyAntigravity](https://github.com/DSDS-CMHL/EasyAntigravity) project and is not affiliated with Google.
 
-![EasyAG v4.3.0 Dashboard](assets/screenshot-panel.png)
+![EasyAG v4.4.0 Dashboard](assets/screenshot-panel.png)
 
 <details>
 <summary>深色主题 / Dark Theme</summary>
@@ -51,19 +51,20 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 - **外部轻量模型驱动（本机直连优先）**：支持接入任意 OpenAI 兼容 `/chat/completions` 接口（如 OpenAI、DeepSeek、SiliconFlow、各类聚合网关或本地 Ollama），可配置思考强度 `reasoning_effort`（`none / minimal / low / medium / high`）并支持一键连通性测试；默认走**本机直连优先 + 3s 握手超时自动回退本地代理**（国内可达接口免绕代理更快更省流，海外受阻接口自动记忆代理路由）；API Key 独立保存在本机 `predictive-secret.json`，永不注入页面 DOM 或写入日志。
 - **无侵入与多会话并行友好**：仅在对话**刚完成回复**时触发一次预测（翻阅历史旧会话静默跳过不耗费 Token，等待子 Agent / 后台任务期间自动避让），严格隔离左侧边栏并行运行会话干扰，支持后台长对话完成后切回正常预测；以独立 Shadow DOM 浮层渲染浅灰建议词——按 `Tab` 一键填入输入框，按 `Esc` 忽略。
 
-#### 3. 本机 Token 持久化累加账本
-- **只增不减账本**：只读解析本机 `%USERPROFILE%\.gemini\antigravity\brain` 下的 `transcript.jsonl` 用量（全账号本机汇总，零对话正文落盘）；采用持久化累加账本 `token-usage-ledger.json`，即使日后手动清理或删除 `brain` 目录，已入账历史统计依然完整保留。
+#### 3. 本机 Skill 与 Token 持久化累加账本
+- **全局自定义 Skill 调用统计**：只读扫描 `~/.gemini/config/skills/` 与 `transcript.jsonl`，同时统计显式 `/skill` 与自动读取 `SKILL.md` 调用（同轮自动去重、按 frontmatter `name` 归一化），提供 7 天 / 30 天 / 全部时间窗口、未调用技能折叠清单以及只增不减账本 `skill-usage-ledger.json`（零对话正文落盘）。
+- **只增不减 Token 账本**：只读解析本机 `%USERPROFILE%\.gemini\antigravity\brain` 下的 `transcript.jsonl` 用量（全账号本机汇总，零对话正文落盘）；采用持久化累加账本 `token-usage-ledger.json`，即使日后手动清理或删除 `brain` 目录，已入账历史统计依然完整保留。
 - **二级模型与近 30 天趋势**：按模型底座（如 `Gemini 4 Carbon`、`Claude Opus 5.5`）全量合并，点击模型行可展开 `XHigh / High / Medium / Low` 等思考强度二级分布；「按天汇总」展示近 30 天明细，支持面板顶栏吸顶与多级独立收起。
 
 #### 4. 可逆汉化与增量上下文圆环
-- **可逆中文界面**（桌面版）：通过 CDP 动态翻译 5,500 条界面词条，代码块与编辑区严格豁免；关闭开关即时还原英文，不修改任何安装文件。
+- **可逆中文界面**（桌面版）：通过 CDP 动态翻译 7,870 条界面词条与高频动态模板（覆盖 AG 2.42 主界面、设置子页与插件市场），代码块与编辑区严格豁免，流式输出自动防抖清理；关闭开关即时还原英文，不修改任何安装文件。
 - **增量上下文圆环**（桌面版 & IDE 版）：8 条尾部锚点增量采样（稳态耗时约 `11ms`），实时展示上下文占用百分比、模型输出速度（`tok/s`）以及会话**自动压缩次数**（`已压缩 N 次`）。
 
 #### 5. 启动预检、闲置会话归档与进程治理
 - **免 TUN 代理与端口预检**：支持 `7890` / `7897` / `10808` 及自定义本地 HTTP 代理端口；启动前先 TCP 探测 `127.0.0.1:<端口>`（1s 超时），代理未开时立即弹窗拦截并提示本机可用端口。
 - **闲置会话自动软归档**：在「链路与界面」提供 `关闭（默认） / 7天 / 14天 / 30天` 四挡可选及「立即整理」按钮；仅在启动连接、切号重连或手动触发时调用官方本地 `ConversationService` 按最后更新时间软归档超期会话（无常驻后台轮询，强制豁免置顶、星标、运行中及当前正打开的对话，可在 AG「已归档」筛选中随时恢复，不影响持久化 Token 账本）。
 - **已归档会话彻底清理**：按磁盘占用列出已归档会话，手动勾选并二次确认后删除（置顶、星标、运行中与当前打开的会话受保护）。
-- **后台省内存**：窗口藏进托盘 3 分钟后释放界面进程内存，重新打开时自动重建。
+- **后台省内存与窗口记忆**：默认 `1040×720` 并跨重启记住窗口大小/位置；最小化或关闭藏进托盘 30 秒后自动释放 WebView2 界面进程内存并修剪工作集，重新打开时自动重建。
 - **彻底退出清理与日志瘦身**：关闭主窗口默认驻留系统托盘；通过托盘「退出应用」退出时，连带清理同安装目录的 `Antigravity.exe`（含脱离父进程的孤儿 `sidecar_sdk`）与 `language_server*.exe`；仅在 AG 未运行时自动清理 `%APPDATA%\Antigravity\logs` 下超过 64MB 的 `.log` 文件。
 
 ### 明确不做
@@ -76,7 +77,7 @@ EasyAG 是专为 **Antigravity（桌面版 & IDE 版）** 打造的 Windows 便�
 
 ### 下载与安装
 
-1. 前往 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.3.0-windows-x64.zip`。
+1. 前往 [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) 下载 `EasyAG-v4.4.0-windows-x64.zip`。
 2. 解压到任意可写目录（如 `D:\EasyAG`），**请勿直接在压缩包内双击运行**。
 3. 确认解压目录包含以下完整同级文件：
 
@@ -162,19 +163,20 @@ cargo build --release --target x86_64-pc-windows-gnu
 - **Bring Your Own Lightweight Model (Direct-First Routing)**: Connect any OpenAI-compatible `/chat/completions` endpoint (OpenAI, DeepSeek, SiliconFlow, API gateways, or local Ollama) with configurable `reasoning_effort` (`none / minimal / low / medium / high`) and built-in connection testing. Uses **direct-first routing with sticky 3s-handshake fallback to your local proxy** so domestic/CDN-reachable endpoints respond faster without proxy overhead. Your API key is isolated in `predictive-secret.json` and never exposed to AG's DOM or logs.
 - **Non-Intrusive & Parallel-Safe Overlay**: Fires at most once per newly completed assistant turn (skipping older historical chats and yielding while subagents or background tasks run), and isolates panel scope so parallel conversations running in the sidebar never block the active chat. Press `Tab` to accept into the composer or `Esc` to dismiss.
 
-#### 3. Persistent Local Token Ledger
-- **Monotonic Cumulative Ledger**: Read-only parser over local `%USERPROFILE%\.gemini\antigravity\brain` `transcript.jsonl` logs across all accounts on the device. Persists aggregated counts in `token-usage-ledger.json` (zero conversation text saved), preserving historical totals even after you clean up or delete `brain` directories.
+#### 3. Persistent Local Skill & Token Ledgers
+- **Global Custom Skill Analytics**: Read-only scan of `~/.gemini/config/skills/` and `transcript.jsonl`, counting both explicit `/skill` and automatic `SKILL.md` reads with per-turn deduplication, frontmatter `name` normalization, 7d/30d/all-time windows, collapsible unused skills, and append-only `skill-usage-ledger.json`.
+- **Monotonic Token Ledger**: Read-only parser over local `%USERPROFILE%\.gemini\antigravity\brain` `transcript.jsonl` logs across all accounts on the device. Persists aggregated counts in `token-usage-ledger.json` (zero conversation text saved), preserving historical totals even after you clean up or delete `brain` directories.
 - **2-Level Model & Effort Breakdown**: Aggregates usage by base model family (e.g., `Gemini 4 Carbon`, `Claude Opus 5.5`) with expandable reasoning-effort tiers (`XHigh / High / Medium / Low`), plus a recent 30-day daily summary and sticky collapsible headers.
 
 #### 4. Reversible Localization & Incremental Context Ring
-- **Reversible Chinese UI** (Desktop): Dynamically translates 5,500 UI strings via CDP while strictly excluding code blocks, editors, and terminal areas; toggling off restores original English text instantly without touching installation files.
+- **Reversible Chinese UI** (Desktop): Dynamically translates 7,870 UI strings and dynamic templates (AG 2.42 settings, plugins, and chat UI) via CDP while strictly excluding code blocks, editors, and terminal areas; toggling off restores original English text instantly without touching installation files.
 - **Incremental Context Ring** (Desktop & IDE): Tail-anchored incremental trajectory sampling (~`11ms` steady-state) displaying context window usage %, generation speed (`tok/s`), and automatic **context compaction count**.
 
 #### 5. Launch Preflight, Auto-Archive & Process-Tree Hygiene
 - **TUN-Free Proxy & Port Preflight**: Passes local HTTP proxy flags (`7890` / `7897` / `10808` / custom) to Antigravity after verifying `127.0.0.1:<port>` via a 1s TCP preflight probe — blocking broken launches upfront if your proxy client isn't running.
 - **Optional Inactive Conversation Auto-Archive**: Choose `Off (default) / 7d / 14d / 30d` plus a one-click **Organize Now (`立即整理`)** action under *Network & UI*. Soft-archives inactive conversations via local `ConversationService` once on launch/account-switch without background polling — automatically protecting pinned, starred, running, and currently open chats (restorable anytime in AG's *Archived* filter without affecting the Token ledger).
 - **Archived Conversation Cleanup**: Lists archived conversations by disk usage and permanently deletes the ones you select, after a second confirmation; pinned, starred, running, and open chats are protected.
-- **Low Idle Memory**: The UI is released after 3 minutes in the tray and rebuilt when reopened.
+- **Low Idle Memory & Window Persistence**: Defaults to `1040×720` and remembers window geometry across restarts; minimizing or closing hides to tray and releases WebView2 memory after 30 seconds while trimming shell working set.
 - **Complete Process-Tree Cleanup & Log Pruning**: Closing the main window minimizes EasyAG to the system tray; choosing **Quit** from the tray cleanly terminates `Antigravity.exe` (including orphaned `sidecar_sdk` workers) and `language_server*.exe` under the active installation path. Oversized direct `.log` files (`>64MB` in `%APPDATA%\Antigravity\logs`) are safely pruned only while Antigravity is not running.
 
 ### Explicit Non-Goals
@@ -187,7 +189,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 
 ### Download & Installation
 
-1. Go to [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) and download `EasyAG-v4.3.0-windows-x64.zip`.
+1. Go to [Releases](https://github.com/zengzengbin/EasyAG/releases/latest) and download `EasyAG-v4.4.0-windows-x64.zip`.
 2. Extract the archive to a writable directory (e.g., `D:\EasyAG`). **Do not run directly from inside the ZIP archive.**
 3. Keep all extracted files together in the same directory:
    - `EasyAntigravity.exe`, `WebView2Loader.dll`, `easyag-node.exe`, and `backend/` are required at runtime.
