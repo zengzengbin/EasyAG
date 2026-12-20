@@ -75,7 +75,8 @@ async function exerciseSettings() {
 }
 
 (async () => {
-  const port = await debugPort();
+  const port = process.env.EASYAG_SMOKE_PORT ? Number(process.env.EASYAG_SMOKE_PORT) : await debugPort();
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid WebView2 smoke port');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'easyag-rust-smoke-'));
   let child;
   let socket;

@@ -96,8 +96,6 @@ jobs:
             if (Test-Path -LiteralPath (Join-Path $extracted $forbidden)) { throw "Unexpected Node runtime resource: $forbidden" }
           }
           Get-FileHash -LiteralPath "$name.zip" -Algorithm SHA256
-          node test/rust-app-smoke.cjs "dist-tauri/verify/$name/EasyAntigravity.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
@@ -105,3 +103,33 @@ jobs:
           path: EasyAG-5.0.0-windows-x64.zip
           if-no-files-found: error
           retention-days: 14
+      - name: Verify extracted application through WebView2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'EasyAntigravity.exe'
+          $path = "dist-tauri/verify/EasyAG-5.0.0-windows-x64/$exe"
+          # WebView2 150+ ignores environment overrides in elevated hosts.
+          # Use only per-executable values on the ephemeral GitHub runner.
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected a GitHub-hosted runner' }
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          try { $env:EASYAG_SMOKE_PORT = [string]$listener.LocalEndpoint.Port } finally { $listener.Stop() }
+          $options = @{
+            AdditionalBrowserArguments = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$env:EASYAG_SMOKE_PORT"
+            UserDataFolder = Join-Path $env:RUNNER_TEMP "easyag-webview-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          }
+          $written = @()
+          try {
+            foreach ($name in $options.Keys) {
+              $key = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\$name"
+              if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+              if ((Get-Item -LiteralPath $key).GetValueNames() -contains $exe) { throw "Existing $name for $exe" }
+              New-ItemProperty -LiteralPath $key -Name $exe -PropertyType String -Value $options[$name] | Out-Null
+              $written += $key
+            }
+            node test/rust-app-smoke.cjs $path
+            if ($LASTEXITCODE -ne 0) { throw 'Packaged WebView2 smoke test failed' }
+          } finally {
+            foreach ($key in $written) { Remove-ItemProperty -LiteralPath $key -Name $exe }
+          }
