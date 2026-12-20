@@ -12,8 +12,10 @@ use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem,
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-/// Hidden this long, the window is destroyed so WebView2 gives its memory back.
-const RECLAIM_AFTER: Duration = Duration::from_secs(180);
+/// Hidden or minimized this long, the window is destroyed so WebView2 gives its memory back.
+const RECLAIM_AFTER: Duration = Duration::from_secs(30);
+const MIN_LOGICAL_WIDTH: f64 = 680.0;
+const MIN_LOGICAL_HEIGHT: f64 = 540.0;
 
 struct Backend {
     child: Mutex<Option<Child>>,
@@ -89,6 +91,22 @@ fn disable_ime() {
 #[cfg(not(windows))]
 fn disable_ime() {}
 
+/// Ask Windows to trim unused pages from the shell's working set after reclaiming WebView2.
+#[cfg(windows)]
+fn trim_working_set() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessWorkingSetSize(process: *mut std::ffi::c_void, min_size: usize, max_size: usize) -> i32;
+    }
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_working_set() {}
+
 fn normalize_path<P: AsRef<std::path::Path>>(path: P) -> std::path::PathBuf {
     #[cfg(windows)]
     {
@@ -137,6 +155,134 @@ struct Geometry {
     position: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
     maximized: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedGeometry {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+fn window_state_path(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_local_data_dir()
+        .ok()
+        .map(|dir| normalize_path(dir).join("window-state.json"))
+}
+
+fn load_saved_geometry(app: &tauri::AppHandle) -> Option<Geometry> {
+    let path = window_state_path(app)?;
+    let raw = fs::read_to_string(path).ok()?;
+    let saved: SavedGeometry = serde_json::from_str(&raw).ok()?;
+    if saved.width < 400 || saved.height < 300 {
+        return None;
+    }
+    Some(Geometry {
+        position: PhysicalPosition::new(saved.x, saved.y),
+        size: PhysicalSize::new(saved.width, saved.height),
+        maximized: saved.maximized,
+    })
+}
+
+fn save_geometry(app: &tauri::AppHandle, geometry: Geometry) {
+    if geometry.size.width < 400 || geometry.size.height < 300 {
+        return;
+    }
+    let Some(path) = window_state_path(app) else { return };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let payload = SavedGeometry {
+        x: geometry.position.x,
+        y: geometry.position.y,
+        width: geometry.size.width,
+        height: geometry.size.height,
+        maximized: geometry.maximized,
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn record_window_geometry(app: &tauri::AppHandle, window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true) {
+        return;
+    }
+    let maximized = window.is_maximized().unwrap_or(false);
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) else { return };
+    if size.width < 400 || size.height < 300 {
+        return;
+    }
+    let state = app.state::<MainWindow>();
+    if let Ok(mut slot) = state.geometry.lock() {
+        let previous = *slot;
+        *slot = Some(match (maximized, previous) {
+            (true, Some(old)) => Geometry { maximized, ..old },
+            _ => Geometry { position, size, maximized },
+        });
+    };
+}
+
+fn persist_current_geometry(app: &tauri::AppHandle) {
+    if let Some(geometry) = app.state::<MainWindow>().geometry.lock().ok().and_then(|g| *g) {
+        save_geometry(app, geometry);
+    }
+}
+
+fn apply_geometry_to_window(window: &tauri::WebviewWindow, geometry: Geometry) {
+    let monitors = window.available_monitors().unwrap_or_default();
+    let matched = monitors.iter().find(|monitor| {
+        let (origin, size) = (monitor.position(), monitor.size());
+        let (x, y) = (geometry.position.x + 40, geometry.position.y + 10);
+        x >= origin.x && y >= origin.y && x < origin.x + size.width as i32 && y < origin.y + size.height as i32
+    });
+    let target_monitor = matched
+        .cloned()
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let mut size = geometry.size;
+    if let Some(monitor) = target_monitor.as_ref() {
+        let scale = monitor.scale_factor().max(1.0);
+        let work = monitor.work_area().size;
+        let min_w = (MIN_LOGICAL_WIDTH * scale).round() as u32;
+        let min_h = (MIN_LOGICAL_HEIGHT * scale).round() as u32;
+        let max_w = work.width.saturating_sub((24.0 * scale).round() as u32).max(min_w);
+        let max_h = work.height.saturating_sub((36.0 * scale).round() as u32).max(min_h);
+        size = PhysicalSize::new(size.width.clamp(min_w, max_w), size.height.clamp(min_h, max_h));
+    }
+    let _ = window.set_size(size);
+    if matched.is_some() {
+        let _ = window.set_position(geometry.position);
+    } else {
+        let _ = window.center();
+    }
+    if geometry.maximized {
+        let _ = window.maximize();
+    }
+}
+
+fn fit_default_window_to_screen(window: &tauri::WebviewWindow) {
+    let Some(monitor) = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+    else {
+        return;
+    };
+    let Ok(size) = window.inner_size() else { return };
+    let scale = monitor.scale_factor().max(1.0);
+    let work = monitor.work_area().size;
+    let max_w = work.width.saturating_sub((24.0 * scale).round() as u32);
+    let max_h = work.height.saturating_sub((44.0 * scale).round() as u32);
+    if size.width > max_w || size.height > max_h {
+        let clamped = PhysicalSize::new(size.width.min(max_w).max(600), size.height.min(max_h).max(480));
+        let _ = window.set_size(clamped);
+        let _ = window.center();
+    }
 }
 
 /// Lifecycle of the main window, which may be destroyed while the app stays in the tray.
@@ -212,21 +358,16 @@ fn build_main_window(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::E
     config.visible = false;
     let window = WebviewWindowBuilder::from_config(app, &config)?.build()?;
     let state = app.state::<MainWindow>();
-    let geometry = state.geometry.lock().ok().and_then(|geometry| *geometry);
+    let geometry = state
+        .geometry
+        .lock()
+        .ok()
+        .and_then(|geometry| *geometry)
+        .or_else(|| load_saved_geometry(app));
     if let Some(geometry) = geometry {
-        let _ = window.set_size(geometry.size);
-        // Ignore a remembered position on a monitor that is no longer connected.
-        let on_screen = window.available_monitors().unwrap_or_default().iter().any(|monitor| {
-            let (origin, size) = (monitor.position(), monitor.size());
-            let (x, y) = (geometry.position.x + 40, geometry.position.y + 10);
-            x >= origin.x && y >= origin.y && x < origin.x + size.width as i32 && y < origin.y + size.height as i32
-        });
-        if on_screen {
-            let _ = window.set_position(geometry.position);
-        }
-        if geometry.maximized {
-            let _ = window.maximize();
-        }
+        apply_geometry_to_window(&window, geometry);
+    } else {
+        fit_default_window_to_screen(&window);
     }
     if let Some(theme) = state.theme.lock().ok().and_then(|theme| *theme) {
         let _ = window.set_theme(Some(theme));
@@ -261,20 +402,12 @@ fn reclaim_main_window(app: &tauri::AppHandle, generation: u64) {
     if window.is_visible().unwrap_or(true) {
         return;
     }
-    let maximized = window.is_maximized().unwrap_or(false);
-    if let (Ok(position), Ok(size)) = (window.outer_position(), window.inner_size()) {
-        if let Ok(mut slot) = state.geometry.lock() {
-            let previous = *slot;
-            // A maximized size must not replace the normal size it restores to.
-            *slot = Some(match (maximized, previous) {
-                (true, Some(old)) => Geometry { maximized, ..old },
-                _ => Geometry { position, size, maximized },
-            });
-        }
-    }
+    persist_current_geometry(app);
     state.closing.store(true, Ordering::SeqCst);
     if window.destroy().is_err() {
         state.closing.store(false, Ordering::SeqCst);
+    } else {
+        trim_working_set();
     }
 }
 
@@ -286,6 +419,8 @@ fn notify_page(window: &tauri::WebviewWindow, hidden: bool) {
 
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        record_window_geometry(app, &window.as_ref().window());
+        persist_current_geometry(app);
         let _ = window.hide();
         notify_page(&window, true);
         schedule_reclaim(app);
@@ -584,9 +719,19 @@ fn main() {
         .manage(TrayState::default())
         .setup(|app| {
             let _ = setup_tray(app);
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(saved) = load_saved_geometry(app.handle()) {
+                    if let Ok(mut slot) = app.state::<MainWindow>().geometry.lock() {
+                        *slot = Some(saved);
+                    }
+                    apply_geometry_to_window(&window, saved);
+                } else {
+                    fit_default_window_to_screen(&window);
+                }
+            }
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("EasyAntigravity Lite (macOS)");
+                let _ = window.set_title("EasyAntigravity (macOS)");
             }
             let handle = app.handle().clone();
             std::thread::spawn(move || match start_backend(&handle) {
@@ -616,6 +761,16 @@ fn main() {
                 return;
             }
             match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    let app = window.app_handle();
+                    if window.is_minimized().unwrap_or(false) {
+                        if window.is_visible().unwrap_or(false) && !app.state::<MainWindow>().closing.load(Ordering::SeqCst) {
+                            hide_main_window(app);
+                        }
+                    } else {
+                        record_window_geometry(app, window);
+                    }
+                }
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     hide_main_window(window.app_handle());
@@ -624,6 +779,7 @@ fn main() {
                     let app = window.app_handle();
                     let state = app.state::<MainWindow>();
                     state.closing.store(false, Ordering::SeqCst);
+                    trim_working_set();
                     if state.reopen.swap(false, Ordering::SeqCst) {
                         rebuild_main_window(app);
                     }
@@ -641,6 +797,7 @@ fn main() {
                 }
             }
             RunEvent::Exit => {
+                persist_current_geometry(app);
                 stop_backend(&app.state::<Backend>());
             }
             #[cfg(target_os = "macos")]
