@@ -9,7 +9,7 @@ function closeDialog(result) {
   const { resolve, opener } = activeDialog;
   activeDialog = null;
   element('formModal').style.display = 'none';
-  if (opener?.isConnected) opener.focus?.();
+  if (opener?.isConnected) opener.focus?.({ preventScroll: true });
   resolve(result);
 }
 
@@ -78,7 +78,7 @@ export function closeMenu(refocus = false) {
   activeMenu = null;
   menu.remove();
   anchor.setAttribute('aria-expanded', 'false');
-  if (refocus && anchor.isConnected) anchor.focus();
+  if (refocus && anchor.isConnected) anchor.focus({ preventScroll: true });
 }
 
 // items: [{ label, danger, onSelect }]，菜单挂在 body 上用固定定位，不会被面板裁切。
@@ -105,7 +105,7 @@ export function openMenu(anchor, items) {
   menu.style.left = `${Math.max(4, Math.min(rect.right, window.innerWidth - 4) - menu.offsetWidth)}px`;
   anchor.setAttribute('aria-expanded', 'true');
   activeMenu = { menu, anchor };
-  menu.querySelector('button').focus();
+  menu.querySelector('button').focus({ preventScroll: true });
 }
 
 const TOAST_LIMIT = 3;

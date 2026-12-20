@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EasyAntigravity Lite</title>
+  <title>EasyAntigravity</title>
   <link rel="icon" type="image/png" href="/assets/logo-32.png">
   <link rel="shortcut icon" type="image/png" href="/assets/logo-32.png">
   <link rel="apple-touch-icon" href="/assets/logo-64.png">
@@ -19,274 +19,432 @@
   <link rel="stylesheet" href="/ui/launcher.css">
 </head>
 <body>
-
-  <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true"><i></i></span>
-      <span class="brand-title">EasyAG</span>
-      <span class="edition-tag">Lite</span>
-      <span class="version-pill" id="versionBadge" title="自建 fork 版本，不接入上游热更新">v4.3.0</span>
-    </div>
-    <div class="nav-actions">
-      <div class="status-capsule" id="clientStatusBadge">
-        <div class="dot"></div>
-        <span>未运行</span>
-      </div>
-      <button type="button" class="tray-btn icon-only" id="themeToggleBtn" data-action="toggle-theme" title="切换浅色 / 深色外观（顶栏与面板同步变色）">
-        <span id="themeToggleText" data-icon="sun"></span>
-      </button>
-    </div>
-  </header>
-
-  <!-- 启动控制：目标选择 + 主操作 -->
-  <section class="command-deck" aria-label="启动控制">
-    <div class="target-switcher" id="targetSwitcher">
-      <span class="switcher-label">启动目标</span>
-      <div class="switcher-pills" role="radiogroup" aria-label="选择启动目标">
-        <button type="button" class="target-pill active" data-target="hub" id="targetHubBtn" title="启动 Antigravity 官方桌面客户端">
-          <span class="pill-dot" id="hubDot"></span>
-          <span class="pill-icon" data-icon="monitor"></span>
-          <span>桌面版</span>
-        </button>
-        <button type="button" class="target-pill" data-target="ide" id="targetIdeBtn" title="启动 Antigravity IDE 编辑器版（基于 VS Code）">
-          <span class="pill-dot" id="ideDot"></span>
-          <span class="pill-icon" data-icon="code"></span>
-          <span>IDE 版</span>
-        </button>
-      </div>
-    </div>
-    <button class="launch-btn" id="launchBtn" data-action="launch">
-      <span class="launch-icon" id="launchIcon" data-icon="play"></span>
-      <span id="launchText">启动 Antigravity</span>
-    </button>
-  </section>
-
-  <main class="dashboard">
-    <!-- 账号：面板主角（支持收起/展开） -->
-    <section class="panel accounts-panel" id="accountsCard" style="display: none;">
-      <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="accounts">
-        <div class="panel-head-main">
-          <span class="panel-kicker">账号</span>
-          <span class="panel-title" id="currentAccountEmail">未检测到登录</span>
+  <div class="app-shell">
+    <!-- 左侧边栏：常驻启动驾驶舱 + 扁平一级导航 -->
+    <aside class="sidebar" aria-label="主导航与启动控制">
+      <header class="sidebar-brand">
+        <div class="brand-identity">
+          <span class="brand-mark" aria-hidden="true"><i></i></span>
+          <div class="brand-copy">
+            <div class="brand-title-row">
+              <span class="brand-title">EasyAG</span>
+              <span class="edition-tag">Lite</span>
+            </div>
+            <span class="version-pill" id="versionBadge" title="自建 fork 版本，不接入上游热更新">v4.3.0</span>
+          </div>
         </div>
-        <div class="panel-head-side">
-          <span class="account-avatar" id="currentAccountAvatar" data-icon="user"></span>
-          <span class="panel-state" id="accountsStateBadge">读取中</span>
-          <button type="button" class="collapse-btn" id="accountsCollapseBtn" data-action="toggle-collapse" data-collapse-target="accounts" aria-expanded="true" title="收起或展开账号">
-            <span class="collapse-chevron" data-icon="chevron-up"></span>
+        <div class="status-capsule" id="clientStatusBadge" role="status" aria-live="polite">
+          <div class="dot" aria-hidden="true"></div>
+          <span>未运行</span>
+        </div>
+      </header>
+
+      <!-- 常驻启动控制台（位于侧边栏上方，遵循桌面 HIG 不把核心操作放在底部的规范） -->
+      <section class="launch-dock" aria-label="启动控制">
+        <div class="target-switcher" id="targetSwitcher">
+          <div class="switcher-pills" role="radiogroup" aria-label="选择启动目标">
+            <button type="button" class="target-pill active" data-target="hub" id="targetHubBtn" title="启动 Antigravity 官方桌面客户端">
+              <span class="pill-dot" id="hubDot" aria-hidden="true"></span>
+              <span class="pill-icon" data-icon="monitor"></span>
+              <span>桌面版</span>
+            </button>
+            <button type="button" class="target-pill" data-target="ide" id="targetIdeBtn" title="启动 Antigravity IDE 编辑器版（基于 VS Code）">
+              <span class="pill-dot" id="ideDot" aria-hidden="true"></span>
+              <span class="pill-icon" data-icon="code"></span>
+              <span>IDE 版</span>
+            </button>
+          </div>
+        </div>
+        <button type="button" class="launch-btn" id="launchBtn" data-action="launch">
+          <span class="launch-icon" id="launchIcon" data-icon="play"></span>
+          <span id="launchText">启动 Antigravity</span>
+        </button>
+      </section>
+
+      <!-- 一级侧边栏导航（2 组 5 项，Alt+1..5 快捷切换） -->
+      <nav class="sidebar-nav" aria-label="功能区">
+        <div class="nav-group">
+          <div class="nav-group-label">工作台</div>
+          <button type="button" class="nav-item is-active" id="navAccountsBtn" data-nav="accounts" aria-current="page" title="账号切换与实时额度（Alt+1）">
+            <span class="nav-item-icon" data-icon="users"></span>
+            <span class="nav-item-label">账号与额度</span>
+            <span class="nav-item-badge" id="navAccountsBadge">—</span>
+          </button>
+          <button type="button" class="nav-item" id="navSkillsBtn" data-nav="skills" title="全局自定义 Skill 调用频率与优化观测（Alt+2）">
+            <span class="nav-item-icon" data-icon="sparkles"></span>
+            <span class="nav-item-label">Skill 统计</span>
+            <span class="nav-item-badge" id="navSkillsBadge">—</span>
+          </button>
+          <button type="button" class="nav-item" id="navTokensBtn" data-nav="tokens" title="本机全账号 Token 消耗与模型分布（Alt+3）">
+            <span class="nav-item-icon" data-icon="chart"></span>
+            <span class="nav-item-label">Token 统计</span>
+            <span class="nav-item-badge" id="navTokensBadge">—</span>
           </button>
         </div>
-      </div>
-      <div class="panel-collapsible-body" id="accountsBody">
-        <div class="account-list" id="accountList"></div>
-        <div class="panel-actions account-actions">
-          <button type="button" class="account-btn" data-action="capture-account" title="把当前登录的账号凭证保存为档案（DPAPI 加密存储），用于之后一键切换">保存当前</button>
-          <button type="button" class="account-btn" data-action="add-account" title="引导你在 Antigravity 中登录另一个账号，并把两个账号都保存下来">添加账号</button>
-          <button type="button" class="account-btn" data-action="import-account" title="从导出的 JSON 文件导入账号档案">导入</button>
-          <button type="button" class="account-btn" data-action="refresh-quota" id="refreshQuotaBtn" title="用各账号登录凭证直连 Google 查询实时额度（会短暂使用 refresh_token 换访问令牌）；为避免异常请求频率，两次刷新至少间隔 60 秒">刷新额度</button>
-        </div>
-      </div>
-    </section>
 
-    <!-- 链路与界面：默认收起，点开配置代理与界面增强开关 -->
-    <section class="panel system-panel is-collapsed" id="systemCard">
-      <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="system">
-        <div class="panel-head-main">
-          <span class="panel-kicker">链路与界面</span>
-          <span class="panel-title system-summary-title" id="systemSummaryText">读取中…</span>
-        </div>
-        <div class="panel-head-side">
-          <span class="panel-state" id="systemState">本机</span>
-          <button type="button" class="collapse-btn" id="systemCollapseBtn" data-action="toggle-collapse" data-collapse-target="system" aria-expanded="false" title="展开或收起链路与界面设置">
-            <span class="collapse-chevron" data-icon="chevron-down"></span>
+        <div class="nav-group">
+          <div class="nav-group-label">系统与维护</div>
+          <button type="button" class="nav-item" id="navSystemBtn" data-nav="system" title="免 TUN 代理、界面汉化、预测输入与会话整理（Alt+4）">
+            <span class="nav-item-icon" data-icon="sliders"></span>
+            <span class="nav-item-label">增强与设置</span>
+            <span class="nav-item-badge nav-badge-subtle" id="navSystemBadge">本机</span>
+          </button>
+          <button type="button" class="nav-item" id="navLogsBtn" data-nav="logs" title="实时运行日志与调试输出（Alt+5）">
+            <span class="nav-item-icon" data-icon="terminal"></span>
+            <span class="nav-item-label">运行日志</span>
+            <span class="nav-item-badge nav-badge-live" id="navLogsBadge">LIVE</span>
           </button>
         </div>
-      </div>
-      <div class="panel-collapsible-body system-body" id="systemBody">
-        <div class="system-list">
-        <div class="system-row">
-          <div class="system-label">
-            <span class="system-name">免 TUN 进程代理</span>
-            <span class="system-note" id="patchStatusBadge">· 本地代理就绪</span>
-          </div>
-          <label class="switch" title="开启后为 AG 进程注入本地代理；直连环境（如海外/台湾/全局VPN用户）可关闭">
-            <input type="checkbox" id="proxyToggle" checked>
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="system-row port-row" id="proxyPortRow">
-          <div class="system-label">
-            <span class="system-name">代理端口</span>
-            <span class="system-note">Mihomo / Verge / v2ray</span>
-          </div>
-          <div class="port-cluster">
-            <button type="button" class="quick-tag" data-port="7890" title="7890: Mihomo / Clash 默认端口">7890</button>
-            <button type="button" class="quick-tag" data-port="7897" title="7897: Clash Verge / Verge Rev 默认端口">7897</button>
-            <button type="button" class="quick-tag" data-port="10808" title="10808: v2rayN / Xray 默认端口">10808</button>
-            <input type="text" id="proxyPortInput" inputmode="numeric" pattern="[0-9]*" maxlength="5" value="7890" placeholder="7890">
-          </div>
-        </div>
-        <div class="system-row">
-          <div class="system-label">
-            <span class="system-name">实时 DOM 字典翻译</span>
-            <span class="system-note" id="dictCountBadge">· 已载入词条</span>
-          </div>
-          <label class="switch">
-            <input type="checkbox" id="i18nToggle" checked>
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="system-row" id="contextMonitorRow">
-          <div class="system-label">
-            <span class="system-name">AG 内上下文圆环</span>
-            <span class="system-note">只读采集 · 速度在详情中</span>
-          </div>
-          <label class="switch" title="只读采集最近请求的上下文估算；关闭后移除 AG 内标记">
-            <input type="checkbox" id="contextMonitorToggle" aria-label="AG 内上下文圆环" checked>
-            <span class="slider"></span>
-          </label>
-        </div>
-        <div class="system-row" id="predictiveInputRow">
-          <div class="system-label">
-            <span class="system-name">AG 聊天预测输入</span>
-            <span class="system-note" id="predictiveStatusBadge">agnes-3.0-flash · low · Tab 采纳</span>
-          </div>
-          <div class="system-controls">
-            <button type="button" class="quick-tag config-tag" id="predictiveConfigBtn" data-action="open-predictive-modal" title="配置预测输入所用的轻量模型接口地址、模型名、思考强度与 API Key">设置</button>
-            <label class="switch" title="AI 回复完成后在空闲聊天框生成浅灰色预测提示词，按 Tab 键一键采纳，Esc 忽略">
-              <input type="checkbox" id="predictiveInputToggle" aria-label="AG 聊天预测输入">
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>
-          <div class="system-row">
-            <div class="system-label">
-              <span class="system-name">AG 日志自动清理</span>
-              <span class="system-note">未运行时清理 &gt;64MB 的 .log</span>
-            </div>
-            <label class="switch" title="仅在 Antigravity 未运行时删除 logs 目录下超过 64MB 的 .log 文件">
-              <input type="checkbox" id="logCleanupToggle" aria-label="AG 日志自动清理" checked>
-              <span class="slider"></span>
-            </label>
-          </div>
-          <div class="system-row archive-row" id="autoArchiveRow">
-            <div class="system-label">
-              <span class="system-name">闲置会话自动归档</span>
-              <span class="system-note" id="autoArchiveStatusBadge">默认关闭 · 跳过置顶/星标/运行中</span>
-            </div>
-            <div class="system-controls archive-controls" role="group" aria-label="闲置会话自动归档周期">
-              <button type="button" class="quick-tag archive-day-tag active" data-archive-days="0" aria-pressed="true" title="不自动归档会话">关闭</button>
-              <button type="button" class="quick-tag archive-day-tag" data-archive-days="7" aria-pressed="false" title="自动软归档超过 7 天未活跃的会话（可在 AG 已归档筛选中恢复）">7天</button>
-              <button type="button" class="quick-tag archive-day-tag" data-archive-days="14" aria-pressed="false" title="自动软归档超过 14 天未活跃的会话（可在 AG 已归档筛选中恢复）">14天</button>
-              <button type="button" class="quick-tag archive-day-tag" data-archive-days="30" aria-pressed="false" title="自动软归档超过 30 天未活跃的会话（可在 AG 已归档筛选中恢复）">30天</button>
-              <button type="button" class="quick-tag config-tag" id="runAutoArchiveBtn" data-action="run-auto-archive" title="立即按当前所选天数扫描并软归档一次闲置会话（需 AG 已启动连接）" disabled>立即整理</button>
-              <button type="button" class="quick-tag config-tag" id="openArchiveCleanupBtn" data-action="open-archive-cleanup" title="查看已归档会话占用并勾选彻底删除（连带清理子会话与产物目录，需 AG 已启动连接）" disabled>清理已归档</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-  </main>
+      </nav>
 
-  <!-- 本机 Token 用量统计：默认收起，点开查看按天汇总与模型占比 -->
-  <section class="panel tokens-panel is-collapsed" id="tokenUsageCard" aria-label="本机 Token 统计">
-    <div class="panel-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokens">
-      <div class="panel-head-main">
-        <span class="panel-kicker">TOKEN 统计 · 本机全账号汇总</span>
-        <span class="panel-title" id="tokenUsageHeadline">今日 — · 累计 —</span>
-      </div>
-      <div class="panel-head-side">
-        <span class="panel-state" id="tokenUsageSubBadge">读取中</span>
-        <button type="button" class="clean-btn token-refresh-btn" id="refreshTokenUsageBtn" data-action="refresh-token-usage" title="重新扫描本机 Antigravity 会话轨迹日志刷新 Token 统计">刷新</button>
-        <button type="button" class="collapse-btn" id="tokensCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokens" aria-expanded="false" title="展开或收起本机 Token 统计详情">
-          <span class="collapse-chevron" data-icon="chevron-down"></span>
+      <!-- 侧边栏底部仅保留非关键的外观切换 -->
+      <footer class="sidebar-footer">
+        <button type="button" class="theme-switch-btn" id="themeToggleBtn" data-action="toggle-theme" title="切换浅色 / 深色外观（窗口标题栏与面板同步变色）">
+          <span class="theme-switch-icon" id="themeToggleText" data-icon="sun"></span>
+          <span class="theme-switch-label" id="themeToggleLabel">切换外观</span>
         </button>
-      </div>
-    </div>
-    <div class="panel-collapsible-body token-usage-body" id="tokensBody">
-      <div class="token-kpi-grid" id="tokenKpiGrid">
-        <div class="token-kpi-cell">
-          <span class="token-kpi-label">今日消耗</span>
-          <span class="token-kpi-value" id="tokenKpiToday">—</span>
-          <span class="token-kpi-sub" id="tokenKpiTodaySub">0 次请求</span>
-        </div>
-        <div class="token-kpi-cell">
-          <span class="token-kpi-label">近 7 天</span>
-          <span class="token-kpi-value" id="tokenKpi7d">—</span>
-          <span class="token-kpi-sub" id="tokenKpi7dSub">0 次请求</span>
-        </div>
-        <div class="token-kpi-cell">
-          <span class="token-kpi-label">本机累计总计</span>
-          <span class="token-kpi-value" id="tokenKpiTotal">—</span>
-          <span class="token-kpi-sub" id="tokenKpiTotalSub">0 会话 · 0 请求</span>
-        </div>
-        <div class="token-kpi-cell">
-          <span class="token-kpi-label">缓存复用占比</span>
-          <span class="token-kpi-value" id="tokenKpiCacheRate">—</span>
-          <span class="token-kpi-sub" id="tokenKpiSplitSub">输入 — · 输出 —</span>
-        </div>
-      </div>
-      <div class="token-breakdown-grid">
-        <div class="token-section" id="tokenModelsSection">
-          <div class="token-section-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokenModels">
-            <span class="token-section-title">按模型区分</span>
-            <div class="token-section-side">
-              <span class="token-section-meta" id="tokenModelCountMeta">点模型展开思考强度</span>
-              <button type="button" class="collapse-btn token-sub-collapse-btn" id="tokenModelsCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenModels" aria-expanded="true" title="收起或展开按模型区分列表">
-                <span class="collapse-chevron" data-icon="chevron-up"></span>
-              </button>
+      </footer>
+    </aside>
+
+    <!-- 右侧主内容画布 -->
+    <main class="workspace" id="workspaceMain">
+      <!-- 视图 1：账号与额度（默认首页） -->
+      <section class="view-pane is-active" id="viewAccounts" data-view="accounts" aria-label="账号与额度">
+        <header class="view-header">
+          <div class="view-header-copy">
+            <h1 class="view-title">账号与额度</h1>
+            <div class="view-subtitle-row">
+              <span class="account-avatar" id="currentAccountAvatar" data-icon="user"></span>
+              <span class="view-subtitle" id="currentAccountEmail">未检测到登录</span>
+              <span class="view-state-pill" id="accountsStateBadge">读取中</span>
             </div>
           </div>
-          <div class="token-model-list" id="tokenModelList"></div>
+          <div class="view-actions account-actions">
+            <button type="button" class="ui-btn" data-action="capture-account" title="把当前登录的账号凭证保存为档案（DPAPI 加密存储），用于之后一键切换">保存当前</button>
+            <button type="button" class="ui-btn" data-action="add-account" title="引导你在 Antigravity 中登录另一个账号，并把两个账号都保存下来">添加账号</button>
+            <button type="button" class="ui-btn" data-action="import-account" title="从导出的 JSON 文件导入账号档案">导入</button>
+            <button type="button" class="ui-btn ui-btn-primary" data-action="refresh-quota" id="refreshQuotaBtn" title="用各账号登录凭证直连 Google 查询实时额度；两次刷新至少间隔 60 秒">刷新额度</button>
+          </div>
+        </header>
+
+        <div class="accounts-surface" id="accountsCard" style="display: none;">
+          <div id="accountsBody">
+            <div class="account-list" id="accountList"></div>
+          </div>
         </div>
-        <div class="token-section" id="tokenDailySection">
-          <div class="token-section-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokenDaily">
-            <span class="token-section-title">按天汇总</span>
-            <div class="token-section-side">
-              <span class="token-section-meta" id="tokenDailyCountMeta">近 30 天 · 0 天</span>
-              <button type="button" class="collapse-btn token-sub-collapse-btn" id="tokenDailyCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenDaily" aria-expanded="true" title="收起或展开按天汇总列表">
-                <span class="collapse-chevron" data-icon="chevron-up"></span>
-              </button>
+      </section>
+
+      <!-- 视图 2：Skill 调用统计（新功能） -->
+      <section class="view-pane" id="viewSkills" data-view="skills" aria-label="Skill 调用统计">
+        <header class="view-header">
+          <div class="view-header-copy">
+            <h1 class="view-title">Skill 调用统计</h1>
+            <div class="view-subtitle-row">
+              <span class="view-subtitle" id="skillUsageHeadline">仅统计全局自定义 Skill（~/.gemini/config/skills）</span>
+              <span class="view-state-pill" id="skillUsageSubBadge">读取中</span>
             </div>
           </div>
-          <div class="token-daily-list" id="tokenDailyList"></div>
-        </div>
-      </div>
-      <div class="token-foot-bar">
-        <div class="token-foot-note">口径说明：采用本地持久化累加账本，清理或删除 brain 目录不影响累计与模型统计（按天汇总展示近 30 天）；按设备汇总所有登录账号用量（总计 = 新输入 + 缓存读取 + 输出）。</div>
-        <button type="button" class="collapse-btn token-bottom-collapse-btn" id="tokensBottomCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokens" title="收起本机 Token 统计面板">
-          <span>收起面板</span><span class="collapse-chevron" data-icon="chevron-up"></span>
-        </button>
-      </div>
-    </div>
-  </section>
+          <div class="view-actions">
+            <button type="button" class="ui-btn" id="refreshSkillUsageBtn" data-action="refresh-skill-usage" title="重新扫描本机 Antigravity 会话日志与全局 Skill 目录">
+              <span class="btn-ico" data-icon="retry"></span>
+              <span>刷新统计</span>
+            </button>
+          </div>
+        </header>
 
-  <!-- 运行日志：默认收起，支持一键展开 -->
-  <section class="advanced console-panel is-collapsed" id="advancedPanel">
-    <div class="advanced-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="logs">
-      <div class="console-title">
-        <span class="panel-kicker">运行日志</span>
-        <span class="console-live">LIVE</span>
-        <span class="console-summary" id="consoleLatestSummary"></span>
-      </div>
-      <div class="console-actions">
-        <button type="button" class="clean-btn" data-action="copy-logs">复制</button>
-        <button type="button" class="clean-btn" data-action="clear-logs">清空</button>
-        <button type="button" class="collapse-btn" id="logsCollapseBtn" data-action="toggle-collapse" data-collapse-target="logs" aria-expanded="false" title="展开或收起运行日志">
-          <span class="collapse-chevron" data-icon="chevron-down"></span>
-        </button>
-      </div>
-    </div>
-    <div class="advanced-body" id="logsBody">
-      <div class="console-pane">
-        <div class="console" id="consoleBox">
-          <div class="log-line" style="color: var(--text-dark);">[SYSTEM] EasyAG 已就绪。</div>
+        <!-- 筛选条：时间范围 + 触发来源 -->
+        <div class="filter-toolbar" role="toolbar" aria-label="Skill 统计筛选">
+          <div class="segmented-control" role="group" aria-label="时间范围">
+            <button type="button" class="seg-btn" data-skill-range="7d" aria-pressed="false">近 7 天</button>
+            <button type="button" class="seg-btn is-active" data-skill-range="30d" aria-pressed="true">近 30 天</button>
+            <button type="button" class="seg-btn" data-skill-range="all" aria-pressed="false">全部累计</button>
+          </div>
+          <div class="segmented-control" role="group" aria-label="触发来源">
+            <button type="button" class="seg-btn is-active" data-skill-source="all" aria-pressed="true">全部触发</button>
+            <button type="button" class="seg-btn" data-skill-source="explicit" aria-pressed="false">仅显式 /skill</button>
+            <button type="button" class="seg-btn" data-skill-source="implicit" aria-pressed="false">仅自动触发</button>
+          </div>
         </div>
-      </div>
-    </div>
-  </section>
 
-  <!-- 路径选择兜底模态弹窗（仅在未找到程序或启动报错时弹出，平时完全不占空间） -->
+        <!-- KPI 概览卡 -->
+        <div class="kpi-grid kpi-grid-3" id="skillKpiGrid">
+          <div class="kpi-card">
+            <span class="kpi-label">窗口总调用</span>
+            <span class="kpi-value" id="skillKpiTotal">—</span>
+            <span class="kpi-sub" id="skillKpiSplit">显式 0 · 自动 0</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">全局 Skill 覆盖率</span>
+            <span class="kpi-value" id="skillKpiCoverage">—</span>
+            <span class="kpi-sub" id="skillKpiSessions">0 个会话触发</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">最高频 Skill</span>
+            <span class="kpi-value kpi-value-text" id="skillKpiTop">—</span>
+            <span class="kpi-sub" id="skillKpiTopSub">暂无调用记录</span>
+          </div>
+        </div>
+
+        <!-- 高频榜单主卡 -->
+        <div class="surface-card" id="skillRankingCard">
+          <div class="surface-card-head">
+            <div class="surface-card-title-group">
+              <h2 class="surface-card-title">高频调用排行</h2>
+              <span class="surface-card-meta" id="skillRankingMeta">按调用轮次降序 · 同轮自动去重</span>
+            </div>
+            <div class="skill-legend" aria-hidden="true">
+              <span class="legend-item"><i class="legend-dot dot-explicit"></i>显式 /skill</span>
+              <span class="legend-item"><i class="legend-dot dot-implicit"></i>自动触发</span>
+            </div>
+          </div>
+          <div class="skill-rank-list" id="skillRankList"></div>
+        </div>
+
+        <!-- 底部折叠区：已安装但当前窗口 0 次调用的冷门 Skill -->
+        <div class="surface-card is-collapsed" id="skillUnusedSection">
+          <div class="surface-card-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="skillUnused">
+            <div class="surface-card-title-group">
+              <h2 class="surface-card-title" id="skillUnusedTitle">未调用的已安装 Skill</h2>
+              <span class="surface-card-meta" id="skillUnusedMeta">0 个 · 便于排查闲置或难触发技能</span>
+            </div>
+            <button type="button" class="collapse-btn" id="skillUnusedCollapseBtn" data-action="toggle-collapse" data-collapse-target="skillUnused" aria-expanded="false" title="展开或收起未调用 Skill 列表">
+              <span class="collapse-chevron" data-icon="chevron-down"></span>
+            </button>
+          </div>
+          <div class="collapsible-content" id="skillUnusedBody">
+            <div class="skill-unused-grid" id="skillUnusedList"></div>
+          </div>
+        </div>
+
+        <p class="view-footnote">口径说明：仅统计 <code>~/.gemini/config/skills/</code> 下的顶层全局自定义 Skill（自动排除内置与工作区临时技能）；同轮内显式 <code>/skill</code> 与后续 <code>read_file SKILL.md</code> 合并计 1 次显式调用。历史账本本地持久化，清理已归档会话不会丢失记录。</p>
+      </section>
+
+      <!-- 视图 3：Token 用量统计 -->
+      <section class="view-pane" id="viewTokens" data-view="tokens" aria-label="本机 Token 统计">
+        <header class="view-header">
+          <div class="view-header-copy">
+            <h1 class="view-title">Token 统计</h1>
+            <div class="view-subtitle-row">
+              <span class="view-subtitle" id="tokenUsageHeadline">今日 — · 累计 —</span>
+              <span class="view-state-pill" id="tokenUsageSubBadge">读取中</span>
+            </div>
+          </div>
+          <div class="view-actions">
+            <button type="button" class="ui-btn" id="refreshTokenUsageBtn" data-action="refresh-token-usage" title="重新扫描本机 Antigravity 会话轨迹日志刷新 Token 统计">
+              <span class="btn-ico" data-icon="retry"></span>
+              <span>刷新统计</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="tokenUsageCard">
+          <div id="tokensBody">
+            <div class="kpi-grid kpi-grid-4" id="tokenKpiGrid">
+              <div class="kpi-card">
+                <span class="kpi-label">今日消耗</span>
+                <span class="kpi-value" id="tokenKpiToday">—</span>
+                <span class="kpi-sub" id="tokenKpiTodaySub">0 次请求</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">近 7 天</span>
+                <span class="kpi-value" id="tokenKpi7d">—</span>
+                <span class="kpi-sub" id="tokenKpi7dSub">0 次请求</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">本机累计总计</span>
+                <span class="kpi-value" id="tokenKpiTotal">—</span>
+                <span class="kpi-sub" id="tokenKpiTotalSub">0 会话 · 0 请求</span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">缓存复用占比</span>
+                <span class="kpi-value" id="tokenKpiCacheRate">—</span>
+                <span class="kpi-sub" id="tokenKpiSplitSub">输入 — · 输出 —</span>
+              </div>
+            </div>
+
+            <div class="token-breakdown-grid">
+              <div class="surface-card token-section" id="tokenModelsSection">
+                <div class="surface-card-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokenModels">
+                  <div class="surface-card-title-group">
+                    <h2 class="surface-card-title">按模型区分</h2>
+                    <span class="surface-card-meta" id="tokenModelCountMeta">点模型展开思考强度</span>
+                  </div>
+                  <button type="button" class="collapse-btn" id="tokenModelsCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenModels" aria-expanded="true" title="收起或展开按模型区分列表">
+                    <span class="collapse-chevron" data-icon="chevron-up"></span>
+                  </button>
+                </div>
+                <div class="collapsible-content">
+                  <div class="token-model-list" id="tokenModelList"></div>
+                </div>
+              </div>
+
+              <div class="surface-card token-section" id="tokenDailySection">
+                <div class="surface-card-head collapsible-trigger" data-action="toggle-collapse" data-collapse-target="tokenDaily">
+                  <div class="surface-card-title-group">
+                    <h2 class="surface-card-title">按天汇总</h2>
+                    <span class="surface-card-meta" id="tokenDailyCountMeta">近 30 天 · 0 天</span>
+                  </div>
+                  <button type="button" class="collapse-btn" id="tokenDailyCollapseBtn" data-action="toggle-collapse" data-collapse-target="tokenDaily" aria-expanded="true" title="收起或展开按天汇总列表">
+                    <span class="collapse-chevron" data-icon="chevron-up"></span>
+                  </button>
+                </div>
+                <div class="collapsible-content">
+                  <div class="token-daily-list" id="tokenDailyList"></div>
+                </div>
+              </div>
+            </div>
+            <p class="view-footnote">口径说明：采用本地持久化累加账本，清理或删除 brain 目录不影响累计与模型统计（按天汇总展示近 30 天）；按设备汇总所有登录账号用量（总计 = 新输入 + 缓存读取 + 输出）。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 4：增强与设置（Apple System Settings 分组列表风格） -->
+      <section class="view-pane" id="viewSystem" data-view="system" aria-label="增强与设置">
+        <header class="view-header">
+          <div class="view-header-copy">
+            <h1 class="view-title">增强与设置</h1>
+            <div class="view-subtitle-row">
+              <span class="view-subtitle" id="systemSummaryText">读取中…</span>
+              <span class="view-state-pill" id="systemState">本机</span>
+            </div>
+          </div>
+        </header>
+
+        <div class="settings-groups" id="systemCard">
+          <div id="systemBody" class="settings-groups-inner">
+            <!-- 分组 1：网络与代理 -->
+            <div class="settings-group">
+              <h2 class="settings-group-title">网络与代理</h2>
+              <div class="surface-card settings-list">
+                <div class="settings-row">
+                  <div class="settings-copy">
+                    <span class="settings-name">免 TUN 进程代理</span>
+                    <span class="settings-note" id="patchStatusBadge">仅对 Antigravity 子进程生效，不修改系统代理</span>
+                  </div>
+                  <label class="switch" title="开启后为 AG 进程注入本地代理；直连环境可关闭">
+                    <input type="checkbox" id="proxyToggle" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="settings-row port-row" id="proxyPortRow">
+                  <div class="settings-copy">
+                    <span class="settings-name">本地代理端口</span>
+                    <span class="settings-note">适配 Mihomo / Clash Verge / v2rayN，启动前自动预检连通性</span>
+                  </div>
+                  <div class="port-cluster">
+                    <button type="button" class="quick-tag" data-port="7890" title="7890: Mihomo / Clash 默认端口">7890</button>
+                    <button type="button" class="quick-tag" data-port="7897" title="7897: Clash Verge / Verge Rev 默认端口">7897</button>
+                    <button type="button" class="quick-tag" data-port="10808" title="10808: v2rayN / Xray 默认端口">10808</button>
+                    <input type="text" id="proxyPortInput" inputmode="numeric" pattern="[0-9]*" maxlength="5" value="7890" placeholder="7890" aria-label="代理端口">
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 分组 2：界面与 AI 增强 -->
+            <div class="settings-group">
+              <h2 class="settings-group-title">界面与 AI 增强</h2>
+              <div class="surface-card settings-list">
+                <div class="settings-row">
+                  <div class="settings-copy">
+                    <span class="settings-name">实时 DOM 字典翻译</span>
+                    <span class="settings-note" id="dictCountBadge">已载入词条 · 关闭后即时恢复英文原文</span>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="i18nToggle" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="settings-row" id="contextMonitorRow">
+                  <div class="settings-copy">
+                    <span class="settings-name">AG 内上下文圆环</span>
+                    <span class="settings-note">只读采集当前会话上下文占用、压缩次数与缓存命中率</span>
+                  </div>
+                  <label class="switch" title="只读采集最近请求的上下文估算；关闭后移除 AG 内标记">
+                    <input type="checkbox" id="contextMonitorToggle" aria-label="AG 内上下文圆环" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="settings-row" id="predictiveInputRow">
+                  <div class="settings-copy">
+                    <span class="settings-name">AG 聊天预测输入</span>
+                    <span class="settings-note" id="predictiveStatusBadge">agnes-3.0-flash · low · Tab 采纳</span>
+                  </div>
+                  <div class="settings-controls">
+                    <button type="button" class="ui-btn ui-btn-sm" id="predictiveConfigBtn" data-action="open-predictive-modal" title="配置预测输入所用的轻量模型接口地址、模型名、思考强度与 API Key">配置模型</button>
+                    <label class="switch" title="AI 回复完成后在空闲聊天框生成浅灰色预测提示词，按 Tab 键一键采纳，Esc 忽略">
+                      <input type="checkbox" id="predictiveInputToggle" aria-label="AG 聊天预测输入">
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 分组 3：会话与磁盘维护 -->
+            <div class="settings-group">
+              <h2 class="settings-group-title">会话与磁盘维护</h2>
+              <div class="surface-card settings-list">
+                <div class="settings-row">
+                  <div class="settings-copy">
+                    <span class="settings-name">AG 日志自动清理</span>
+                    <span class="settings-note">仅在 Antigravity 未运行时安全删除 logs 目录下 &gt;64MB 的 .log</span>
+                  </div>
+                  <label class="switch" title="仅在 Antigravity 未运行时删除 logs 目录下超过 64MB 的 .log 文件">
+                    <input type="checkbox" id="logCleanupToggle" aria-label="AG 日志自动清理" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="settings-row archive-row" id="autoArchiveRow">
+                  <div class="settings-copy">
+                    <span class="settings-name">闲置会话自动归档</span>
+                    <span class="settings-note" id="autoArchiveStatusBadge">默认关闭 · 自动豁免置顶 / 星标 / 运行中</span>
+                  </div>
+                  <div class="settings-controls archive-controls" role="group" aria-label="闲置会话自动归档周期">
+                    <div class="segmented-control segmented-sm">
+                      <button type="button" class="seg-btn active" data-archive-days="0" aria-pressed="true" title="不自动归档会话">关闭</button>
+                      <button type="button" class="seg-btn" data-archive-days="7" aria-pressed="false" title="自动软归档超过 7 天未活跃的会话">7天</button>
+                      <button type="button" class="seg-btn" data-archive-days="14" aria-pressed="false" title="自动软归档超过 14 天未活跃的会话">14天</button>
+                      <button type="button" class="seg-btn" data-archive-days="30" aria-pressed="false" title="自动软归档超过 30 天未活跃的会话">30天</button>
+                    </div>
+                    <button type="button" class="ui-btn ui-btn-sm" id="runAutoArchiveBtn" data-action="run-auto-archive" title="立即按当前所选天数扫描并软归档一次闲置会话（需 AG 已启动连接）" disabled>立即整理</button>
+                    <button type="button" class="ui-btn ui-btn-sm" id="openArchiveCleanupBtn" data-action="open-archive-cleanup" title="查看已归档会话占用并勾选彻底删除（需 AG 已启动连接）" disabled>清理已归档</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 5：运行日志 -->
+      <section class="view-pane view-pane-logs" id="viewLogs" data-view="logs" aria-label="运行日志">
+        <header class="view-header">
+          <div class="view-header-copy">
+            <h1 class="view-title">运行日志</h1>
+            <div class="view-subtitle-row">
+              <span class="console-live">LIVE</span>
+              <span class="view-subtitle console-summary" id="consoleLatestSummary">等待事件输出…</span>
+            </div>
+          </div>
+          <div class="view-actions">
+            <button type="button" class="ui-btn" data-action="copy-logs">复制日志</button>
+            <button type="button" class="ui-btn" data-action="clear-logs">清空</button>
+          </div>
+        </header>
+
+        <div class="surface-card logs-surface" id="advancedPanel">
+          <div class="logs-body" id="logsBody">
+            <div class="console" id="consoleBox">
+              <div class="log-line">[SYSTEM] EasyAG 已就绪。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 路径选择兜底模态弹窗 -->
   <div class="modal-backdrop" id="pathModal" style="display: none;">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTargetTitle">
       <div class="modal-head">
@@ -300,7 +458,7 @@
         <p class="modal-desc" id="pathTipText">未在默认路径检测到程序。如安装在非 C 盘，请点击“浏览”指定 .exe 文件路径：</p>
         <div class="modal-input-row">
           <input type="text" id="customPathInput" placeholder="输入或浏览选择 .exe 完整路径" spellcheck="false">
-          <button type="button" class="btn-path-action btn-browse" id="browseExeBtn" title="打开 Windows 文件选择器选择可执行文件"><span data-icon="folder"></span>浏览</button>
+          <button type="button" class="ui-btn" id="browseExeBtn" title="打开 Windows 文件选择器选择可执行文件"><span class="btn-ico" data-icon="folder"></span>浏览</button>
         </div>
         <div class="modal-error-tip" id="pathEditTip" style="display: none;">
           <span id="pathTipIcon" data-icon="alert"></span>
@@ -308,10 +466,10 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-path-action btn-reset" id="resetPathBtn" style="display: none;">恢复默认</button>
+        <button type="button" class="ui-btn" id="resetPathBtn" style="display: none;">恢复默认</button>
         <div class="modal-foot-right">
-          <button type="button" class="btn-modal-cancel" id="modalCancelBtn">取消</button>
-          <button type="button" class="btn-path-action btn-save" id="savePathBtn">确定保存</button>
+          <button type="button" class="ui-btn" id="modalCancelBtn">取消</button>
+          <button type="button" class="ui-btn ui-btn-primary" id="savePathBtn">确定保存</button>
         </div>
       </div>
     </div>
@@ -325,14 +483,15 @@
       </div>
       <div class="modal-body">
         <p class="modal-desc" id="processModalDesc">如果你已关闭 AG，可能仍有后台进程未退出。清理会结束当前用户在此安装目录下的 AG 主程序及相关后台进程，请先保存工作并确认没有需要保留的任务。</p>
-        <p class="modal-desc" id="processError" role="alert"></p>
+        <p class="modal-desc modal-inline-error" id="processError" role="alert"></p>
       </div>
       <div class="modal-foot"><div class="modal-foot-right">
-        <button type="button" class="btn-modal-cancel" data-action="dismiss-process" id="processCancelBtn">取消</button>
-        <button type="button" class="btn-path-action btn-save" data-action="clean-process" id="processCleanBtn">清理并重新启动</button>
+        <button type="button" class="ui-btn" data-action="dismiss-process" id="processCancelBtn">取消</button>
+        <button type="button" class="ui-btn ui-btn-primary" data-action="clean-process" id="processCleanBtn">清理并重新启动</button>
       </div></div>
     </div>
   </div>
+
   <div class="modal-backdrop" id="proxyModal" style="display:none;">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="proxyModalTitle">
       <div class="modal-head">
@@ -343,11 +502,12 @@
         <p class="modal-desc" id="proxyModalDesc" role="alert"></p>
       </div>
       <div class="modal-foot"><div class="modal-foot-right">
-        <button type="button" class="btn-modal-cancel" data-action="dismiss-proxy" id="proxyCancelBtn">知道了</button>
-        <button type="button" class="btn-path-action btn-save" data-action="retry-proxy-launch" id="proxyRetryBtn">重新检测并启动</button>
+        <button type="button" class="ui-btn" data-action="dismiss-proxy" id="proxyCancelBtn">知道了</button>
+        <button type="button" class="ui-btn ui-btn-primary" data-action="retry-proxy-launch" id="proxyRetryBtn">重新检测并启动</button>
       </div></div>
     </div>
   </div>
+
   <div class="modal-backdrop" id="accountModal" style="display:none;">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
       <div class="modal-head">
@@ -356,16 +516,17 @@
       </div>
       <div class="modal-body">
         <p class="modal-desc" id="accountModalDesc">1. 已保存当前账号。请打开 Antigravity，在设置中退出当前账号并登录另一个 Google 账号；登录完成后回到这里点击“完成添加”。</p>
-        <p class="modal-desc" id="accountModalError" role="alert" style="display:none;"></p>
+        <p class="modal-desc modal-inline-error" id="accountModalError" role="alert" style="display:none;"></p>
       </div>
       <div class="modal-foot"><div class="modal-foot-right">
-        <button type="button" class="btn-modal-cancel" data-action="dismiss-account">取消</button>
-        <button type="button" class="btn-path-action btn-save" data-action="finish-add-account" id="finishAddAccountBtn">完成添加</button>
+        <button type="button" class="ui-btn" data-action="dismiss-account">取消</button>
+        <button type="button" class="ui-btn ui-btn-primary" data-action="finish-add-account" id="finishAddAccountBtn">完成添加</button>
       </div></div>
     </div>
   </div>
+
   <div class="modal-backdrop" id="predictiveModal" style="display:none;">
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="predictiveModalTitle">
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="predictiveModalTitle">
       <div class="modal-head">
         <div class="modal-title" id="predictiveModalTitle">预测输入模型设置</div>
         <button type="button" class="modal-close-btn" data-action="dismiss-predictive" aria-label="关闭">×</button>
@@ -395,22 +556,23 @@
         </div>
         <label class="predictive-field">
           <span class="predictive-field-head">
-            <span class="predictive-field-label">API Key（仅加密前本机独立存储，不入源码/页面）</span>
-            <button type="button" class="clean-btn" id="clearPredictiveKeyBtn" data-action="clear-predictive-key" style="display:none;">清空密钥</button>
+            <span class="predictive-field-label">API Key（本机独立存储，不入源码或页面）</span>
+            <button type="button" class="ui-btn ui-btn-sm" id="clearPredictiveKeyBtn" data-action="clear-predictive-key" style="display:none;">清空密钥</button>
           </span>
           <input type="password" class="predictive-input" id="predictiveKeyInput" placeholder="输入 sk-... 密钥" autocomplete="off" spellcheck="false">
         </label>
         <div class="modal-error-tip" id="predictiveModalTip" style="display:none;"></div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn-path-action btn-browse" data-action="test-predictive" id="testPredictiveBtn">测试连接</button>
+        <button type="button" class="ui-btn" data-action="test-predictive" id="testPredictiveBtn">测试连接</button>
         <div class="modal-foot-right">
-          <button type="button" class="btn-modal-cancel" data-action="dismiss-predictive" id="cancelPredictiveBtn">取消</button>
-          <button type="button" class="btn-path-action btn-save" data-action="save-predictive" id="savePredictiveBtn">保存配置</button>
+          <button type="button" class="ui-btn" data-action="dismiss-predictive" id="cancelPredictiveBtn">取消</button>
+          <button type="button" class="ui-btn ui-btn-primary" data-action="save-predictive" id="savePredictiveBtn">保存配置</button>
         </div>
       </div>
     </div>
   </div>
+
   <div class="modal-backdrop" id="archiveCleanupModal" style="display:none;">
     <div class="modal-card archive-cleanup-card" role="dialog" aria-modal="true" aria-labelledby="archiveCleanupModalTitle">
       <div class="modal-head">
@@ -425,23 +587,24 @@
           </label>
           <div class="archive-cleanup-toolbar-right">
             <span class="archive-cleanup-summary" id="archiveCleanupSummary">加载中…</span>
-            <button type="button" class="clean-btn" id="archiveCleanupRefreshBtn" data-action="refresh-archive-cleanup" title="重新扫描已归档会话与磁盘占用">刷新</button>
+            <button type="button" class="ui-btn ui-btn-sm" id="archiveCleanupRefreshBtn" data-action="refresh-archive-cleanup" title="重新扫描已归档会话与磁盘占用">刷新</button>
           </div>
         </div>
         <div class="archive-cleanup-list" id="archiveCleanupList"></div>
         <div class="archive-cleanup-orphan" id="archiveCleanupOrphanBox" style="display:none;"></div>
         <div class="modal-error-tip" id="archiveCleanupTip" style="display:none;"></div>
-        <p class="archive-cleanup-note">删除将连带清理所选会话的子会话、对话轨迹库与 brain 产物目录，操作不可恢复；历史 Token 统计已独立持久化，不受影响。</p>
+        <p class="archive-cleanup-note">删除将连带清理所选会话的子会话、对话轨迹库与 brain 产物目录，操作不可恢复；历史 Token 与 Skill 统计已独立持久化，不受影响。</p>
       </div>
       <div class="modal-foot">
         <span class="archive-cleanup-selected-meta" id="archiveCleanupSelectedMeta">未选择任何项</span>
         <div class="modal-foot-right">
-          <button type="button" class="btn-modal-cancel" data-action="dismiss-archive-cleanup" id="archiveCleanupCancelBtn">取消</button>
-          <button type="button" class="btn-path-action btn-save archive-cleanup-delete-btn" data-action="confirm-archive-cleanup" id="archiveCleanupDeleteBtn" disabled>彻底删除所选</button>
+          <button type="button" class="ui-btn" data-action="dismiss-archive-cleanup" id="archiveCleanupCancelBtn">取消</button>
+          <button type="button" class="ui-btn ui-btn-danger archive-cleanup-delete-btn" data-action="confirm-archive-cleanup" id="archiveCleanupDeleteBtn" disabled>彻底删除所选</button>
         </div>
       </div>
     </div>
   </div>
+
   <!-- 通用表单/确认弹窗：切换、改名、导出、删除、补邮箱共用 -->
   <div class="modal-backdrop" id="formModal" style="display:none;">
     <form class="modal-card" id="formModalForm" role="dialog" aria-modal="true" aria-labelledby="formModalTitle" aria-describedby="formModalDesc" autocomplete="off" novalidate>
@@ -454,11 +617,12 @@
         <div class="predictive-form" id="formModalFields"></div>
       </div>
       <div class="modal-foot"><div class="modal-foot-right">
-        <button type="button" class="btn-modal-cancel" id="formModalCancel">取消</button>
-        <button type="submit" class="btn-path-action btn-save" id="formModalConfirm">确定</button>
+        <button type="button" class="ui-btn" id="formModalCancel">取消</button>
+        <button type="submit" class="ui-btn ui-btn-primary" id="formModalConfirm">确定</button>
       </div></div>
     </form>
   </div>
+
   <div class="toast-stack" id="toastStack" role="status" aria-live="polite"></div>
   <script type="module" src="/ui/launcher.js"></script>
 </body>

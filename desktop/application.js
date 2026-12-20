@@ -21,6 +21,7 @@ const { LogCleanup } = require('../features/log-cleanup');
 const { AutoArchive } = require('../features/auto-archive');
 const { ArchiveCleanup } = require('../features/archive-cleanup');
 const { TokenUsage } = require('../features/token-usage');
+const { SkillUsage } = require('../features/skill-usage');
 
 function createApplication({ rootDir, dataDir, native = false, testMode = false, onClose = () => {} }) {
   fs.mkdirSync(dataDir, { recursive: true });
@@ -59,6 +60,10 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   const tokenUsage = new TokenUsage({
     dataDir,
     ...(testMode ? { brainDir: path.join(dataDir, 'mock-brain') } : {})
+  });
+  const skillUsage = new SkillUsage({
+    dataDir,
+    ...(testMode ? { brainDir: path.join(dataDir, 'mock-brain'), skillsDir: path.join(dataDir, 'mock-skills') } : {})
   });
   const logCleanup = new LogCleanup({
     events,
@@ -103,7 +108,10 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
     events,
     isRunning: () => !testMode && session?.phase === 'running',
     activeConversationIds: () => cdp.activeConversationIds(),
-    syncTokenUsage: () => tokenUsage.collect(),
+    syncTokenUsage: () => {
+      tokenUsage.collect();
+      skillUsage.collect();
+    },
     ...(testMode ? { dataDir: path.join(dataDir, 'mock-ag-data') } : {})
   });
   session = new Session({ settings, desktop, cdp, events, host, testMode, onStart: ({ target, pid }) => {
@@ -122,7 +130,7 @@ function createApplication({ rootDir, dataDir, native = false, testMode = false,
   const { version, edition = 'lite' } = readJson(path.join(rootDir, 'package.json'), {});
   let closing;
   const app = {
-    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, archiveCleanup, accounts, quotaRemote, tokenUsage,
+    rootDir, dataDir, events, settings, desktop, host, cdp, session, contextMonitor, predictiveInput, logCleanup, autoArchive, archiveCleanup, accounts, quotaRemote, tokenUsage, skillUsage,
     status() {
       const currentSettings = settings.get();
       const allTargets = desktop.discoverAllTargets ? desktop.discoverAllTargets(currentSettings) : {};

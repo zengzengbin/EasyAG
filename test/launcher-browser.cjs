@@ -244,6 +244,49 @@ async function main() {
         ]
       };
     }
+    if (route === '/api/skill-usage' || route === '/api/skill-usage/refresh') {
+      const nowIso = new Date(Date.now() - 3600000).toISOString();
+      const oldIso = new Date(Date.now() - 12 * 86400000).toISOString();
+      result = {
+        ok: true,
+        scope: 'global_custom_skills',
+        ledgerPersistent: true,
+        todayDate: '2026-12-20',
+        installedCount: 3,
+        installedSkills: [
+          { name: 'lark-assistant', description: '飞书统一入口' },
+          { name: 'ego-browser', description: '浏览器自动化' },
+          { name: 'ppt-master', description: 'PPT 生成助手' }
+        ],
+        windows: {
+          '7d': {
+            summary: { totalCalls: 3, explicitCalls: 2, implicitCalls: 1, activeSkills: 2, usedSkillsTotal: 2, installedCount: 3, conversationCount: 2, explicitConversationCount: 2, implicitConversationCount: 1, topSkill: { name: 'lark-assistant', totalCalls: 2, explicitCalls: 1, implicitCalls: 1 } },
+            skills: [
+              { name: 'lark-assistant', totalCalls: 2, explicitCalls: 1, implicitCalls: 1, sessions: 2, explicitSessions: 1, implicitSessions: 1, lastUsedAt: nowIso, installed: true, description: '飞书统一入口', share: 2 / 3 },
+              { name: 'ego-browser', totalCalls: 1, explicitCalls: 1, implicitCalls: 0, sessions: 1, explicitSessions: 1, implicitSessions: 0, lastUsedAt: nowIso, installed: true, description: '浏览器自动化', share: 1 / 3 }
+            ],
+            unused: [{ name: 'ppt-master', description: 'PPT 生成助手', lastUsedAt: null }]
+          },
+          '30d': {
+            summary: { totalCalls: 7, explicitCalls: 3, implicitCalls: 4, activeSkills: 2, usedSkillsTotal: 2, installedCount: 3, conversationCount: 5, explicitConversationCount: 3, implicitConversationCount: 3, topSkill: { name: 'lark-assistant', totalCalls: 5, explicitCalls: 2, implicitCalls: 3 } },
+            skills: [
+              { name: 'lark-assistant', totalCalls: 5, explicitCalls: 2, implicitCalls: 3, sessions: 4, explicitSessions: 2, implicitSessions: 3, lastUsedAt: nowIso, installed: true, description: '飞书统一入口', share: 5 / 7 },
+              { name: 'ego-browser', totalCalls: 2, explicitCalls: 1, implicitCalls: 1, sessions: 2, explicitSessions: 1, implicitSessions: 1, lastUsedAt: oldIso, installed: true, description: '浏览器自动化', share: 2 / 7 }
+            ],
+            unused: [{ name: 'ppt-master', description: 'PPT 生成助手', lastUsedAt: null }]
+          },
+          all: {
+            summary: { totalCalls: 8, explicitCalls: 3, implicitCalls: 5, activeSkills: 2, usedSkillsTotal: 3, installedCount: 3, conversationCount: 6, explicitConversationCount: 3, implicitConversationCount: 4, topSkill: { name: 'lark-assistant', totalCalls: 5, explicitCalls: 2, implicitCalls: 3 } },
+            skills: [
+              { name: 'lark-assistant', totalCalls: 5, explicitCalls: 2, implicitCalls: 3, sessions: 4, explicitSessions: 2, implicitSessions: 3, lastUsedAt: nowIso, installed: true, description: '飞书统一入口', share: 5 / 8 },
+              { name: 'ego-browser', totalCalls: 2, explicitCalls: 1, implicitCalls: 1, sessions: 2, explicitSessions: 1, implicitSessions: 1, lastUsedAt: oldIso, installed: true, description: '浏览器自动化', share: 2 / 8 },
+              { name: 'retired-skill', totalCalls: 1, explicitCalls: 0, implicitCalls: 1, sessions: 1, explicitSessions: 0, implicitSessions: 1, lastUsedAt: oldIso, installed: false, description: '', share: 1 / 8 }
+            ],
+            unused: [{ name: 'ppt-master', description: 'PPT 生成助手', lastUsedAt: null }]
+          }
+        }
+      };
+    }
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.end(JSON.stringify(result));
   });
@@ -462,6 +505,11 @@ async function main() {
     await click('finishAddAccountBtn');
     await waitFor("document.getElementById('accountModal').style.display === 'none'");
     assert.ok(calls.some(call => call.route === '/api/accounts/capture'));
+    // Default active view is accounts; switch to system settings for predictive & archive flows.
+    assert.equal(await evaluate("document.getElementById('viewAccounts').classList.contains('is-active')"), true);
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true, 'No horizontal overflow on accounts view');
+    await click('navSystemBtn');
+    assert.equal(await evaluate("document.getElementById('viewSystem').classList.contains('is-active')"), true);
     // Predictive input toggle & settings modal: poll-safe input editing, connection test, and save.
     assert.equal(await evaluate("document.getElementById('predictiveInputToggle').checked"), true);
     assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /agnes-3\.0-flash · low · Tab 采纳/);
@@ -481,14 +529,7 @@ async function main() {
     await waitFor("document.getElementById('predictiveModal').style.display === 'none'");
     assert.ok(calls.some(call => call.route === '/api/predictive/config' && call.input.model === 'custom-flash-v2' && call.input.reasoningEffort === 'minimal'));
     assert.match(await evaluate("document.getElementById('predictiveStatusBadge').textContent"), /custom-flash-v2 · minimal · Tab 采纳/);
-    // Clean default collapse states: system, tokens and logs start collapsed; accounts starts open
-    assert.equal(await evaluate("document.getElementById('accountsCard').classList.contains('is-collapsed')"), false);
-    assert.equal(await evaluate("document.getElementById('systemCard').classList.contains('is-collapsed')"), true);
-    assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), true);
-    assert.equal(await evaluate("document.getElementById('advancedPanel').classList.contains('is-collapsed')"), true);
     assert.match(await evaluate("document.getElementById('systemSummaryText').textContent"), /代理 :7890 · 汉化 · 圆环 · 预测 · 清日志/);
-    await click('systemCollapseBtn');
-    assert.equal(await evaluate("document.getElementById('systemCard').classList.contains('is-collapsed')"), false);
     assert.equal(await evaluate("document.querySelector('[data-archive-days=\"0\"]').classList.contains('active')"), true);
     assert.equal(await evaluate("document.getElementById('runAutoArchiveBtn').disabled"), true, 'Run button disabled when auto-archive is off');
     await evaluate("document.querySelector('[data-archive-days=\"14\"]').click()");
@@ -531,10 +572,32 @@ async function main() {
     status.clientRunning = false;
     status.phase = 'idle';
 
-    // Token usage panel: expand panel -> models grouped by base family -> expand effort breakdown (default collapsed)
+    // Skill usage view: 30d default, source filter (explicit/implicit), range switch (7d/all), unused collapse & refresh
+    await click('navSkillsBtn');
+    assert.equal(await evaluate("document.getElementById('viewSkills').classList.contains('is-active')"), true);
+    await waitFor("document.getElementById('skillKpiTotal').textContent === '7 次'");
+    assert.equal(await evaluate("document.getElementById('navSkillsBadge').textContent"), '7');
+    assert.equal(await evaluate("document.getElementById('skillKpiTop').textContent"), 'lark-assistant');
+    assert.equal(await evaluate("document.querySelectorAll('#skillRankList .skill-rank-row').length"), 2);
+    assert.equal(await evaluate("document.getElementById('skillUnusedSection').classList.contains('is-collapsed')"), true);
+    await click('skillUnusedCollapseBtn');
+    assert.equal(await evaluate("document.getElementById('skillUnusedSection').classList.contains('is-collapsed')"), false);
+    assert.equal(await evaluate("document.querySelectorAll('#skillUnusedList .skill-unused-chip').length"), 1);
+    assert.match(await evaluate("document.querySelector('#skillUnusedList .skill-unused-chip').textContent"), /ppt-master/);
+    await evaluate("document.querySelector('[data-skill-source=\"explicit\"]').click()");
+    assert.equal(await evaluate("document.getElementById('skillKpiTotal').textContent"), '3 次');
+    await evaluate("document.querySelector('[data-skill-source=\"all\"]').click()");
+    await evaluate("document.querySelector('[data-skill-range=\"all\"]').click()");
+    assert.equal(await evaluate("document.querySelectorAll('#skillRankList .skill-rank-row').length"), 3);
+    assert.match(await evaluate("document.getElementById('skillRankList').textContent"), /retired-skill.*已移除/);
+    await click('refreshSkillUsageBtn');
+    await waitFor("document.getElementById('toastStack').textContent.includes('Skill 调用统计已刷新')");
+    assert.ok(calls.some(call => call.route === '/api/skill-usage/refresh'));
+
+    // Token usage view: models grouped by base family -> expand effort breakdown (default collapsed)
+    await click('navTokensBtn');
+    assert.equal(await evaluate("document.getElementById('viewTokens').classList.contains('is-active')"), true);
     await waitFor("document.getElementById('tokenUsageHeadline').textContent.includes('今日 1.25M · 累计 10M')");
-    await click('tokensCollapseBtn');
-    assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#tokenModelList .token-model-group').length"), 2);
     assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), true);
     assert.match(await evaluate("document.querySelector('#tokenModelList .token-model-group .token-model-trigger').textContent"), /Gemini 4 Carbon.*2 挡.*7M.*70\.0%/);
@@ -563,17 +626,15 @@ async function main() {
     assert.equal(await evaluate("document.getElementById('tokenDailySection').classList.contains('is-collapsed')"), false);
 
     await click('refreshTokenUsageBtn');
-    await waitFor("document.getElementById('tokenUsageCard').classList.contains('is-collapsed') === false");
+    await waitFor("document.getElementById('viewTokens').classList.contains('is-active') === true");
     assert.equal(await evaluate("document.querySelector('#tokenModelList .token-model-group').classList.contains('is-collapsed')"), false);
     assert.ok(calls.some(call => call.route === '/api/token-usage/refresh'));
-    // Bottom collapse button retracts the entire Token Usage panel
-    await click('tokensBottomCollapseBtn');
-    assert.equal(await evaluate("document.getElementById('tokenUsageCard').classList.contains('is-collapsed')"), true);
-    await click('accountsCollapseBtn');
-    await click('logsCollapseBtn');
-    assert.equal(await evaluate("document.getElementById('accountsCard').classList.contains('is-collapsed')"), true);
-    assert.equal(await evaluate("document.getElementById('advancedPanel').classList.contains('is-collapsed')"), false);
-    console.log('PASS: launcher initialization, theme, target switching, launch, running lock, failure recovery, modal save/browse/reset/dismiss, polling preserves input, accounts panel with post-switch refresh, predictive input settings, 4-panel clean collapse defaults & 2-level model/effort token ledger');
+
+    // Logs view
+    await click('navLogsBtn');
+    assert.equal(await evaluate("document.getElementById('viewLogs').classList.contains('is-active')"), true);
+    assert.equal(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), true, 'No horizontal overflow on logs view');
+    console.log('PASS: Apple HIG sidebar shell, theme, target switching, launch, running lock, failure recovery, modal flows, accounts panel, predictive settings, archive cleanup, Skill usage view, 2-level model/effort token ledger & live logs');
   } finally {
     if (socket) { try { await socket.command('Browser.close'); } catch {} socket.close(); }
     if (browser.exitCode === null) browser.kill();

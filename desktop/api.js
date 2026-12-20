@@ -128,6 +128,13 @@ function createApi(app) {
         const data = await readBody(request);
         return json(response, app.tokenUsage.collect({ forceRescan: Boolean(data.force) }));
       }
+      if (method === 'GET' && route === '/api/skill-usage') {
+        return json(response, app.skillUsage.collect());
+      }
+      if (method === 'POST' && route === '/api/skill-usage/refresh') {
+        const data = await readBody(request);
+        return json(response, app.skillUsage.collect({ forceRescan: Boolean(data.force) }));
+      }
       if (method === 'POST' && route === '/api/auto-archive/run') {
         const data = await readBody(request);
         const result = await app.autoArchive.run({ days: data.days, manual: true });

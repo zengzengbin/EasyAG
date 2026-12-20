@@ -49,23 +49,45 @@ const predictiveState = {
 };
 const logKeys = new Set();
 const COLLAPSE_PANELS = {
-  accounts: { cardId: 'accountsCard', btnId: 'accountsCollapseBtn', label: '账号' },
-  system: { cardId: 'systemCard', btnId: 'systemCollapseBtn', label: '链路与界面' },
-  tokens: { cardId: 'tokenUsageCard', btnId: 'tokensCollapseBtn', label: 'Token 统计' },
+  skillUnused: { cardId: 'skillUnusedSection', btnId: 'skillUnusedCollapseBtn', label: '未调用的已安装 Skill' },
   tokenModels: { cardId: 'tokenModelsSection', btnId: 'tokenModelsCollapseBtn', label: '按模型区分' },
-  tokenDaily: { cardId: 'tokenDailySection', btnId: 'tokenDailyCollapseBtn', label: '按天汇总' },
-  logs: { cardId: 'advancedPanel', btnId: 'logsCollapseBtn', label: '运行日志' }
+  tokenDaily: { cardId: 'tokenDailySection', btnId: 'tokenDailyCollapseBtn', label: '按天汇总' }
 };
-// 每次打开均回到清爽默认态：仅账号矩阵展开，链路与界面 / Token 统计 / 运行日志默认收起；Token 内部两子栏默认展开并可单独收起。
-const collapsedState = { accounts: false, system: true, tokens: true, tokenModels: false, tokenDaily: false, logs: true };
+const collapsedState = { skillUnused: true, tokenModels: false, tokenDaily: false };
+const VIEWS = ['accounts', 'skills', 'tokens', 'system', 'logs'];
+let activeView = 'accounts';
 const expandedModelFamilies = new Set();
 let tokenUsageBusy = false;
 let lastTokenUsageAt = 0;
+let skillUsageBusy = false;
+let lastSkillUsageAt = 0;
+let skillUsageData = null;
+let skillRange = '30d';
+let skillSource = 'all';
 
-function syncDashboardGridMode() {
-  const dashboard = document.querySelector('.dashboard');
-  if (dashboard) {
-    dashboard.classList.toggle('dual-open', !collapsedState.accounts && !collapsedState.system);
+function switchView(nextView) {
+  if (!VIEWS.includes(nextView)) return;
+  activeView = nextView;
+  closeMenu();
+  document.querySelectorAll('[data-nav]').forEach(btn => {
+    const active = btn.dataset.nav === activeView;
+    btn.classList.toggle('is-active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  document.querySelectorAll('[data-view]').forEach(pane => {
+    pane.classList.toggle('is-active', pane.dataset.view === activeView);
+  });
+  const ws = element('workspaceMain');
+  if (ws) ws.scrollTop = 0;
+  if (activeView === 'skills' && Date.now() - lastSkillUsageAt > 15000) {
+    void loadSkillUsage();
+  }
+  if (activeView === 'tokens' && Date.now() - lastTokenUsageAt > 15000) {
+    void loadTokenUsage();
+  }
+  if (activeView === 'logs' && consoleBox) {
+    consoleBox.scrollTop = consoleBox.scrollHeight;
   }
 }
 
@@ -82,7 +104,6 @@ function applyCollapseState(key) {
     btn.setAttribute('aria-label', btn.title);
     setIcon(btn.querySelector('.collapse-chevron'), isCollapsed ? 'chevron-down' : 'chevron-up');
   }
-  syncDashboardGridMode();
 }
 
 function initCollapsedState() {
@@ -95,19 +116,6 @@ function toggleCollapse(control) {
   if (!key || !(key in COLLAPSE_PANELS)) return;
   collapsedState[key] = !collapsedState[key];
   applyCollapseState(key);
-  if (key === 'tokens') {
-    if (!collapsedState.tokens && Date.now() - lastTokenUsageAt > 15000) {
-      void loadTokenUsage();
-    } else if (collapsedState.tokens) {
-      const card = element('tokenUsageCard');
-      if (card && card.getBoundingClientRect().top < 0) {
-        card.scrollIntoView({ block: 'nearest' });
-      }
-    }
-  }
-  if (key === 'logs' && !collapsedState.logs && consoleBox) {
-    consoleBox.scrollTop = consoleBox.scrollHeight;
-  }
 }
 
 function toggleModelEfforts(control) {
@@ -131,7 +139,6 @@ function toggleModelEfforts(control) {
 
 function updateSystemSummaryUi() {
   const summaryEl = element('systemSummaryText');
-  if (!summaryEl) return;
   const proxyOn = element('proxyToggle') ? element('proxyToggle').checked : true;
   const portVal = element('proxyPortInput')?.value || '7890';
   const tags = [proxyOn ? `代理 :${portVal}` : '直连模式'];
@@ -140,7 +147,9 @@ function updateSystemSummaryUi() {
   if (element('predictiveInputToggle')?.checked) tags.push('预测');
   if (element('logCleanupToggle')?.checked) tags.push('清日志');
   if (autoArchiveDays > 0) tags.push(`归档${autoArchiveDays}天`);
-  summaryEl.textContent = tags.join(' · ');
+  if (summaryEl) summaryEl.textContent = tags.join(' · ');
+  const navBadge = element('navSystemBadge');
+  if (navBadge) navBadge.textContent = proxyOn ? `:${portVal}` : '直连';
 }
 
 // Suppress the embedded browser's default menu in the launcher.
@@ -207,6 +216,8 @@ function renderPhase(next, targetName = activeTargetName) {
   button.disabled = busy;
   button.title = !switchingNow && uiPhase === 'running' ? '点击处理已有进程' : '';
   button.classList.toggle('busy', busy);
+  button.classList.toggle('running', !switchingNow && uiPhase === 'running');
+  button.classList.toggle('error', !switchingNow && uiPhase === 'error');
   if (element('proxyToggle')) element('proxyToggle').disabled = locked;
   document.querySelectorAll('[data-target]').forEach(control => { control.disabled = locked; });
   // 启动或切号序列期间禁用账号切换，避免与进程清理/凭据写入竞争。
@@ -237,7 +248,7 @@ function renderPhase(next, targetName = activeTargetName) {
       running: `${targetName} 运行中`,
       error: '启动失败，点击重试'
     }[uiPhase] || `启动 ${targetName}`);
-  button.style.background = !switchingNow && uiPhase === 'running' ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)' : '';
+  button.style.background = '';
 }
 
 
@@ -836,7 +847,9 @@ function applyTheme(theme, save = false) {
   }
   const btn = element('themeToggleBtn');
   const label = element('themeToggleText');
+  const textLabel = element('themeToggleLabel');
   setIcon(label, theme === 'dark' ? 'moon' : 'sun');
+  if (textLabel) textLabel.textContent = theme === 'dark' ? '深色外观' : '浅色外观';
   if (btn) btn.title = theme === 'dark' ? '当前外观: 深色 (点击切换浅色)' : '当前外观: 浅色 (点击切换深色)';
 }
 
@@ -1154,6 +1167,8 @@ function renderAccounts(state) {
     badge.textContent = '未登录';
     badge.style.color = 'var(--text-dark)';
   }
+  const navAccountsBadge = element('navAccountsBadge');
+  if (navAccountsBadge) navAccountsBadge.textContent = state.accounts.length ? String(state.accounts.length) : '0';
   // 当前账号始终排在最前，其余保持后端顺序。
   list.replaceChildren(...[...state.accounts].sort((a, b) => Number(b.active) - Number(a.active)).map(buildAccountRow));
   if (state.errors?.length) {
@@ -1539,6 +1554,10 @@ function renderTokenUsage(data = {}) {
   if (subBadge) {
     subBadge.textContent = s.totalTokens > 0 ? `近7天 ${formatCompactTokens(s.last7dTokens)}` : '暂无记录';
   }
+  const navTokensBadge = element('navTokensBadge');
+  if (navTokensBadge) {
+    navTokensBadge.textContent = s.todayTokens > 0 ? formatCompactTokens(s.todayTokens) : (s.totalTokens > 0 ? formatCompactTokens(s.totalTokens) : '0');
+  }
 
   if (element('tokenKpiToday')) element('tokenKpiToday').textContent = formatCompactTokens(s.todayTokens);
   if (element('tokenKpiTodaySub')) element('tokenKpiTodaySub').textContent = `${s.todayCalls || 0} 次请求 · 出 ${formatCompactTokens(s.todayOutputTokens)}`;
@@ -1773,6 +1792,254 @@ async function refreshTokenUsage() {
   }
 }
 
+const SKILL_RANGE_LABELS = { '7d': '近 7 天', '30d': '近 30 天', all: '全部累计' };
+const SKILL_SOURCE_LABELS = { all: '全部触发', explicit: '仅显式 /skill', implicit: '仅自动触发' };
+
+function syncSkillFilterButtons() {
+  document.querySelectorAll('[data-skill-range]').forEach(btn => {
+    const active = btn.dataset.skillRange === skillRange;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  document.querySelectorAll('[data-skill-source]').forEach(btn => {
+    const active = btn.dataset.skillSource === skillSource;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function renderSkillUsage(data = skillUsageData) {
+  if (!data) return;
+  skillUsageData = data;
+  syncSkillFilterButtons();
+
+  const windows = data.windows || {};
+  const win = windows[skillRange] || windows['30d'] || windows.all || { summary: {}, skills: [], unused: [] };
+  const all30 = windows['30d']?.summary || {};
+  const installedList = Array.isArray(data.installedSkills) ? data.installedSkills : [];
+  const installedCount = Number(data.installedCount) || installedList.length;
+
+  const navBadge = element('navSkillsBadge');
+  if (navBadge) {
+    navBadge.textContent = String(all30.totalCalls ?? win.summary?.totalCalls ?? 0);
+  }
+
+  const rawSkills = Array.isArray(win.skills) ? win.skills : [];
+  const filtered = rawSkills
+    .map(item => {
+      const explicitCalls = Number(item.explicitCalls) || 0;
+      const implicitCalls = Number(item.implicitCalls) || 0;
+      const count = skillSource === 'explicit'
+        ? explicitCalls
+        : skillSource === 'implicit'
+          ? implicitCalls
+          : (Number(item.totalCalls) || (explicitCalls + implicitCalls));
+      const sessions = skillSource === 'explicit'
+        ? (Number(item.explicitSessions) || 0)
+        : skillSource === 'implicit'
+          ? (Number(item.implicitSessions) || 0)
+          : (Number(item.sessions) || 0);
+      return { ...item, displayCalls: count, displaySessions: sessions };
+    })
+    .filter(item => item.displayCalls > 0)
+    .sort((a, b) =>
+      (b.displayCalls - a.displayCalls)
+      || (b.displaySessions - a.displaySessions)
+      || ((b.lastUsedAt || '').localeCompare(a.lastUsedAt || ''))
+      || a.name.localeCompare(b.name)
+    );
+
+  const totalDisplayCalls = filtered.reduce((acc, item) => acc + item.displayCalls, 0);
+  const totalExplicit = filtered.reduce((acc, item) => acc + (Number(item.explicitCalls) || 0), 0);
+  const totalImplicit = filtered.reduce((acc, item) => acc + (Number(item.implicitCalls) || 0), 0);
+  const activeInstalledSet = new Set(filtered.filter(item => item.installed).map(item => item.name));
+  const activeInstalledCount = activeInstalledSet.size;
+  const top = filtered[0] || null;
+
+  const headline = element('skillUsageHeadline');
+  if (headline) {
+    const rangeLabel = SKILL_RANGE_LABELS[skillRange] || skillRange;
+    headline.textContent = top
+      ? `${rangeLabel} ${totalDisplayCalls} 次 · Top: ${top.name}`
+      : `${rangeLabel}暂无全局自定义 Skill 调用记录`;
+  }
+  const subBadge = element('skillUsageSubBadge');
+  if (subBadge) {
+    subBadge.textContent = `已安装 ${installedCount} 个全局 Skill`;
+  }
+
+  if (element('skillKpiTotal')) element('skillKpiTotal').textContent = `${totalDisplayCalls} 次`;
+  if (element('skillKpiSplit')) {
+    element('skillKpiSplit').textContent = skillSource === 'all'
+      ? `显式 ${totalExplicit} · 自动 ${totalImplicit}`
+      : `${SKILL_SOURCE_LABELS[skillSource]} · ${SKILL_RANGE_LABELS[skillRange]}`;
+  }
+  if (element('skillKpiCoverage')) {
+    element('skillKpiCoverage').textContent = installedCount > 0 ? `${activeInstalledCount} / ${installedCount}` : '0';
+  }
+  const convCount = skillSource === 'explicit'
+    ? (win.summary?.explicitConversationCount || 0)
+    : skillSource === 'implicit'
+      ? (win.summary?.implicitConversationCount || 0)
+      : (win.summary?.conversationCount || 0);
+  if (element('skillKpiSessions')) element('skillKpiSessions').textContent = `${convCount} 个会话触发`;
+
+  if (element('skillKpiTop')) {
+    element('skillKpiTop').textContent = top ? top.name : '—';
+    element('skillKpiTop').title = top ? `${top.name}（${top.displayCalls} 次）` : '';
+  }
+  if (element('skillKpiTopSub')) {
+    element('skillKpiTopSub').textContent = top
+      ? `${top.displayCalls} 次 · ${top.displaySessions} 会话 · 占 ${formatPercent(totalDisplayCalls > 0 ? top.displayCalls / totalDisplayCalls : 0)}`
+      : '暂无调用记录';
+  }
+
+  if (element('skillRankingMeta')) {
+    element('skillRankingMeta').textContent = `${SKILL_RANGE_LABELS[skillRange]} · ${SKILL_SOURCE_LABELS[skillSource]} · ${filtered.length} 个 Skill`;
+  }
+
+  const rankList = element('skillRankList');
+  if (rankList) {
+    rankList.replaceChildren();
+    if (!filtered.length) {
+      const empty = node('div', 'token-empty', `当前筛选（${SKILL_RANGE_LABELS[skillRange]} · ${SKILL_SOURCE_LABELS[skillSource]}）暂无 Skill 调用记录`);
+      rankList.appendChild(empty);
+    } else {
+      const maxCalls = Math.max(1, filtered[0].displayCalls);
+      filtered.forEach((item, index) => {
+        const row = node('div', 'skill-rank-row' + (index === 0 ? ' is-top1' : ''));
+        const share = totalDisplayCalls > 0 ? item.displayCalls / totalDisplayCalls : 0;
+        row.title = `${item.name}\n调用 ${item.displayCalls} 次（显式 ${item.explicitCalls} · 自动 ${item.implicitCalls}）\n涉及 ${item.displaySessions} 个会话${item.lastUsedAt ? `\n最近使用：${new Date(item.lastUsedAt).toLocaleString()}` : ''}${item.description ? `\n说明：${item.description}` : ''}`;
+
+        const num = node('span', 'skill-rank-num', String(index + 1));
+
+        const main = node('div', 'skill-rank-main');
+        const head = node('div', 'skill-rank-head');
+        head.appendChild(node('span', 'skill-name', item.name));
+        if (!item.installed) head.appendChild(node('span', 'skill-removed-tag', '已移除'));
+        if (item.description) head.appendChild(node('span', 'skill-desc', item.description));
+
+        const track = node('div', 'skill-bar-track');
+        if (skillSource === 'all') {
+          const expPct = (item.explicitCalls / maxCalls) * 100;
+          const impPct = (item.implicitCalls / maxCalls) * 100;
+          if (item.explicitCalls > 0) {
+            const barE = node('div', 'skill-bar-explicit');
+            barE.style.width = `${Math.max(2, expPct).toFixed(1)}%`;
+            track.appendChild(barE);
+          }
+          if (item.implicitCalls > 0) {
+            const barI = node('div', 'skill-bar-implicit');
+            barI.style.width = `${Math.max(2, impPct).toFixed(1)}%`;
+            track.appendChild(barI);
+          }
+        } else {
+          const bar = node('div', skillSource === 'explicit' ? 'skill-bar-explicit' : 'skill-bar-implicit');
+          bar.style.width = `${Math.max(2, (item.displayCalls / maxCalls) * 100).toFixed(1)}%`;
+          track.appendChild(bar);
+        }
+
+        const sub = node('div', 'skill-rank-sub');
+        if (skillSource === 'all') {
+          if (item.explicitCalls > 0) sub.appendChild(node('span', 'skill-pill skill-pill-explicit', `显式 ${item.explicitCalls}`));
+          if (item.implicitCalls > 0) sub.appendChild(node('span', 'skill-pill skill-pill-implicit', `自动 ${item.implicitCalls}`));
+        } else {
+          sub.appendChild(node('span', skillSource === 'explicit' ? 'skill-pill skill-pill-explicit' : 'skill-pill skill-pill-implicit', `${skillSource === 'explicit' ? '显式' : '自动'} ${item.displayCalls}`));
+        }
+        sub.appendChild(node('span', '', `${item.displaySessions} 会话`));
+        if (item.lastUsedAt) sub.appendChild(agoNode('skill-last-used', '最近 ', item.lastUsedAt));
+
+        main.append(head, track, sub);
+
+        const metrics = node('div', 'skill-rank-metrics');
+        metrics.append(
+          node('span', 'skill-count-total', `${item.displayCalls} 次`),
+          node('span', 'skill-share-pct', formatPercent(share))
+        );
+
+        row.append(num, main, metrics);
+        rankList.appendChild(row);
+      });
+    }
+  }
+
+  // Build unused list for current window + source filter
+  const allTimeLastMap = new Map();
+  for (const item of windows.all?.skills || []) {
+    if (item.lastUsedAt) allTimeLastMap.set(item.name, item.lastUsedAt);
+  }
+  for (const item of win.unused || []) {
+    if (item.lastUsedAt && !allTimeLastMap.has(item.name)) allTimeLastMap.set(item.name, item.lastUsedAt);
+  }
+  const unusedItems = installedList
+    .filter(item => !activeInstalledSet.has(item.name))
+    .map(item => ({
+      name: item.name,
+      description: item.description || '',
+      lastUsedAt: allTimeLastMap.get(item.name) || null
+    }));
+
+  if (element('skillUnusedTitle')) {
+    element('skillUnusedTitle').textContent = `未调用的已安装 Skill（${unusedItems.length} 个）`;
+  }
+  if (element('skillUnusedMeta')) {
+    element('skillUnusedMeta').textContent = unusedItems.length
+      ? `${SKILL_RANGE_LABELS[skillRange]} · ${SKILL_SOURCE_LABELS[skillSource]}内 0 次触发`
+      : '当前筛选下全部已安装 Skill 均被调用过';
+  }
+  const unusedList = element('skillUnusedList');
+  if (unusedList) {
+    unusedList.replaceChildren();
+    if (!unusedItems.length) {
+      unusedList.appendChild(node('div', 'token-empty', '已安装的全局自定义 Skill 均已命中'));
+    } else {
+      for (const item of unusedItems) {
+        const chip = node('div', 'skill-unused-chip');
+        chip.title = `${item.name}${item.description ? `\n${item.description}` : ''}`;
+        chip.appendChild(node('span', 'skill-unused-name', item.name));
+        const metaText = item.lastUsedAt ? `历史曾用 · ${ageText(item.lastUsedAt)}` : '从未触发';
+        chip.appendChild(node('span', 'skill-unused-meta', metaText));
+        unusedList.appendChild(chip);
+      }
+    }
+  }
+}
+
+async function loadSkillUsage() {
+  if (skillUsageBusy) return;
+  skillUsageBusy = true;
+  try {
+    const data = await api.skillUsage();
+    lastSkillUsageAt = Date.now();
+    renderSkillUsage(data);
+  } catch (error) {
+    const subBadge = element('skillUsageSubBadge');
+    if (subBadge) subBadge.textContent = '读取失败';
+    report(error);
+  } finally {
+    skillUsageBusy = false;
+  }
+}
+
+async function refreshSkillUsage() {
+  if (skillUsageBusy) return;
+  skillUsageBusy = true;
+  const btn = element('refreshSkillUsageBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api.refreshSkillUsage(true);
+    lastSkillUsageAt = Date.now();
+    renderSkillUsage(data);
+    const total30 = data.windows?.['30d']?.summary?.totalCalls || 0;
+    notify(`Skill 调用统计已刷新（近 30 天 ${total30} 次）`);
+  } catch (error) {
+    report(error);
+  } finally {
+    skillUsageBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 const actions = {
   'dismiss-process': dismissProcessModal,
   'dismiss-proxy': dismissProxyModal,
@@ -1796,6 +2063,7 @@ const actions = {
   'import-account': importAccount,
   'refresh-quota': refreshQuota,
   'refresh-token-usage': refreshTokenUsage,
+  'refresh-skill-usage': refreshSkillUsage,
   'run-auto-archive': runAutoArchiveNow,
   'open-archive-cleanup': openArchiveCleanupModal,
   'dismiss-archive-cleanup': dismissArchiveCleanupModal,
@@ -1809,6 +2077,29 @@ const actions = {
 };
 
 document.addEventListener('click', event => {
+  const navBtn = event.target.closest('[data-nav]');
+  if (navBtn && !navBtn.disabled) {
+    switchView(navBtn.dataset.nav);
+    return;
+  }
+  const skillRangeBtn = event.target.closest('[data-skill-range]');
+  if (skillRangeBtn && !skillRangeBtn.disabled) {
+    const nextRange = skillRangeBtn.dataset.skillRange;
+    if (nextRange && nextRange !== skillRange) {
+      skillRange = nextRange;
+      renderSkillUsage();
+    }
+    return;
+  }
+  const skillSourceBtn = event.target.closest('[data-skill-source]');
+  if (skillSourceBtn && !skillSourceBtn.disabled) {
+    const nextSource = skillSourceBtn.dataset.skillSource;
+    if (nextSource && nextSource !== skillSource) {
+      skillSource = nextSource;
+      renderSkillUsage();
+    }
+    return;
+  }
   const targetBtn = event.target.closest('[data-target]');
   if (targetBtn && !targetBtn.disabled) {
     const nextTarget = targetBtn.dataset.target;
@@ -1867,6 +2158,12 @@ element('pathModal')?.addEventListener('click', event => {
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') { dismissPathModal(); dismissProcessModal(); dismissProxyModal(); dismissAccountModal(); dismissPredictiveModal(); dismissArchiveCleanupModal(); }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && /^[1-5]$/.test(event.key)) {
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    event.preventDefault();
+    switchView(VIEWS[Number(event.key) - 1]);
+  }
 });
 element('accountModal')?.addEventListener('click', event => {
   if (event.target === element('accountModal')) dismissAccountModal();
@@ -1933,6 +2230,7 @@ async function init() {
   loadSettings(await api.status());
   for (const item of await api.logs()) appendLog(item.category, item.message, item.cls, item.at);
   void loadAccounts();
+  void loadSkillUsage();
   void loadTokenUsage();
   stream = new EventSource('/api/events');
   stream.onmessage = event => {

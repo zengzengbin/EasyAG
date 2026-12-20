@@ -11,11 +11,11 @@
     "windows": [
       {
         "label": "main",
-        "title": "EasyAntigravity Lite",
-        "width": 450,
-        "height": 560,
-        "minWidth": 380,
-        "minHeight": 460,
+        "title": "EasyAntigravity",
+        "width": 960,
+        "height": 680,
+        "minWidth": 680,
+        "minHeight": 540,
         "center": true
       }
     ],
