@@ -29,10 +29,11 @@ function installI18n(window, document, dictionary, enabled) {
   window.__easyagI18n?.dispose();
   const texts = new Map();
   const attributes = new Map();
+  const misses = new Set();
   const ignored = 'script,style,pre,code,textarea,[contenteditable="true"],[data-testid*="message-content"]';
   const ignoredElement = element => element?.closest?.(ignored);
-  function lookup(key) {
-    if (typeof dictionary[key] === 'string') return dictionary[key];
+  const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  function matchDynamic(key) {
     // Only match known UI counters; never substitute arbitrary message text.
     const count = key.match(/^(\d+) active conversations$/);
     if (count && dictionary['{count} active conversations']) {
@@ -53,13 +54,40 @@ function installI18n(window, document, dictionary, enabled) {
     if (budget && dictionary[budget[1] + ': {n} tokens']) {
       return dictionary[budget[1] + ': {n} tokens'].replace('{n}', budget[2]);
     }
-    // Whitelisted runtime-composed labels (AG 2.38). Variable parts are user data and stay as-is,
+    // Relative time labels like "15m ago", "2h ago", "3d ago".
+    const relAgo = key.match(/^(\d+)([smhdw]) ago$/);
+    if (relAgo && dictionary['{time} ago']) {
+      const agoUnits = { s: '秒', m: '分钟', h: '小时', d: '天', w: '周' };
+      return fill(dictionary['{time} ago'], { time: `${relAgo[1]} ${agoUnits[relAgo[2]]}` });
+    }
+    // Conversation metadata timestamp like "Updated 12:52" or "Updated 5m ago".
+    const updated = key.match(/^Updated (\d{1,2}:\d{2}(?:\s?[AP]M)?|\d{4}-\d{2}-\d{2}|Today|Yesterday|\d+[smhdw] ago)$/);
+    if (updated && dictionary['Updated {time}']) {
+      const timeText = lookup(updated[1]) || updated[1];
+      return fill(dictionary['Updated {time}'], { time: timeText });
+    }
+    // Budget ratio bars like "4,570 / 20,000 tokens (22.9%)" and "(2,836 tokens) 14.2%".
+    const budgetRatio = key.match(/^([\d,]+) \/ ([\d,]+) tokens \(([\d.]+)%\)$/);
+    if (budgetRatio && dictionary['{used} / {total} tokens ({pct}%)']) {
+      return fill(dictionary['{used} / {total} tokens ({pct}%)'], { used: budgetRatio[1], total: budgetRatio[2], pct: budgetRatio[3] });
+    }
+    const budgetItem = key.match(/^\(([\d,]+) tokens\) ([\d.]+)%$/);
+    if (budgetItem && dictionary['({used} tokens) {pct}%']) {
+      return fill(dictionary['({used} tokens) {pct}%'], { used: budgetItem[1], pct: budgetItem[2] });
+    }
+    // Whitelisted runtime-composed labels (AG 2.38+). Variable parts are user data and stay as-is,
     // except known UI values (e.g. "This Computer", "Turbo") which reuse the exact dictionary.
-    const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, name) => values[name]);
     const current = key.match(/^(Where the agent runs|Branch|Select model|Select project|Agent permissions preset selector), current: (.+)$/);
     if (current && dictionary['{label}, current: {value}'] && typeof dictionary[current[1]] === 'string') {
-      const value = typeof dictionary[current[2]] === 'string' ? dictionary[current[2]] : current[2];
-      return fill(dictionary['{label}, current: {value}'], { label: dictionary[current[1]], value });
+      const btwSuffix = '. Applies to /btw and messages sent after this turn';
+      let rawVal = current[2];
+      let suffixText = '';
+      if (rawVal.endsWith(btwSuffix) && typeof dictionary['Applies to /btw and messages sent after this turn'] === 'string') {
+        rawVal = rawVal.slice(0, -btwSuffix.length);
+        suffixText = '。' + dictionary['Applies to /btw and messages sent after this turn'];
+      }
+      const value = typeof dictionary[rawVal] === 'string' ? dictionary[rawVal] : rawVal;
+      return fill(dictionary['{label}, current: {value}'], { label: dictionary[current[1]], value }) + suffixText;
     }
     const shortcut = key.match(/^(Remove shortcut|Shortcut) (\S+) for (.+)$/) || key.match(/^(Add shortcut for) (.+)$/);
     if (shortcut) {
@@ -69,14 +97,17 @@ function installI18n(window, document, dictionary, enabled) {
     }
     const composed = [
       [/^Show (\d+) [Mm]ore$/, 'Show {count} More', 'count'],
+      [/^See (\d+) more$/, 'See {count} more', 'count'],
       [/^Show all \((\d+)\)$/, 'Show all ({count})', 'count'],
       [/^Show more \((\d+)\)$/, 'Show more ({count})', 'count'],
       [/^Show submitted \((\d+)\)$/, 'Show submitted ({count})', 'count'],
       [/^Showing all (\d+) instances$/, 'Showing all {total} instances', 'total'],
       [/^Project: (.+)$/, 'Project: {name}', 'name'],
+      [/^Conversation: (.+)$/, 'Conversation: {title}', 'title'],
       [/^Your plan: (.+)$/, 'Your plan: {plan}', 'plan'],
       [/^Available AI credits: ([\d,.]+)$/, 'Available AI credits: {n}', 'n'],
-      [/^Send feedback as (\S+@\S+)$/, 'Send feedback as {email}', 'email']
+      [/^Send feedback as (\S+@\S+)$/, 'Send feedback as {email}', 'email'],
+      [/^(\d+) files? changed$/, '{count} file changed', 'count']
     ];
     for (const [pattern, template, name] of composed) {
       const match = key.match(pattern);
@@ -85,12 +116,29 @@ function installI18n(window, document, dictionary, enabled) {
     const pairMatch = [
       [/^No more older messages, showing (\d+) of (\d+)$/, 'No more older messages, showing {current} of {total}', 'current', 'total'],
       [/^Searching older messages…, showing (\d+) of (\d+)$/, 'Searching older messages…, showing {current} of {total}', 'current', 'total'],
+      [/^Load older messages, showing (\d+) of (\d+)$/, 'Load older messages, showing {current} of {total}', 'current', 'total'],
       [/^Show in Sidebar \((\d+)\/(\d+)\)$/, 'Show in Sidebar ({filtered}/{total})', 'filtered', 'total'],
-      [/^Showing (\d+) of (\d+) instances$/, 'Showing {visible} of {total} instances', 'visible', 'total']
+      [/^Showing (\d+) of (\d+) instances$/, 'Showing {visible} of {total} instances', 'visible', 'total'],
+      [/^(\d+)\/(\d+) steps$/, '{done}/{total} steps', 'done', 'total'],
+      [/^(\d+)\/(\d+) steps\. Show plan$/, '{done}/{total} steps. Show plan', 'done', 'total'],
+      [/^(\d+)\/(\d+) steps\. Hide plan$/, '{done}/{total} steps. Hide plan', 'done', 'total'],
+      [/^Plan, (\d+) of (\d+) steps done$/, 'Plan, {done} of {total} steps done', 'done', 'total'],
+      [/^Turn (\d+) of (\d+)$/, 'Turn {current} of {total}', 'current', 'total'],
+      [/^(\d+) lines? added, (\d+) lines? removed$/, '{added} lines added, {removed} lines removed', 'added', 'removed']
     ];
     for (const [pattern, template, first, second] of pairMatch) {
       const match = key.match(pattern);
       if (match && dictionary[template]) return fill(dictionary[template], { [first]: match[1], [second]: match[2] });
+    }
+    // Plugins marketplace shelf & action aria-labels.
+    const shelf = key.match(/^(Plugins in|See more in) (.+)$/);
+    if (shelf && dictionary[shelf[1] + ' {category}']) {
+      const category = typeof dictionary[shelf[2]] === 'string' ? dictionary[shelf[2]] : shelf[2];
+      return fill(dictionary[shelf[1] + ' {category}'], { category });
+    }
+    const pluginAct = key.match(/^(Install|Details for|More actions for|Toggle) ([^.!?,;\n]{1,60})$/);
+    if (pluginAct && dictionary[pluginAct[1] + ' {name}']) {
+      return fill(dictionary[pluginAct[1] + ' {name}'], { name: pluginAct[2] });
     }
     const presetStatus = key.match(/^Agent permissions preset: ([^,]+), (.+)$/);
     if (presetStatus && dictionary['Agent permissions preset: {preset}, {reason}'] && typeof dictionary[presetStatus[2]] === 'string') {
@@ -119,6 +167,16 @@ function installI18n(window, document, dictionary, enabled) {
       return dictionary['{count} ' + unit]?.replace('{count}', number);
     });
     return parts.every(Boolean) ? template.replace('{time}', parts.join('、')) : null;
+  }
+  function lookup(key) {
+    if (typeof dictionary[key] === 'string') return dictionary[key];
+    if (misses.has(key) || !/[A-Za-z]/.test(key)) return null;
+    const result = matchDynamic(key);
+    if (result == null) {
+      if (misses.size >= 1000) misses.clear();
+      misses.add(key);
+    }
+    return result;
   }
   function translateText(node) {
     if (ignoredElement(node.parentElement)) return;
@@ -154,15 +212,25 @@ function installI18n(window, document, dictionary, enabled) {
     const walker = document.createTreeWalker(root, window.NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) translateText(walker.currentNode);
   }
+  let lastPrune = 0;
   const observer = new window.MutationObserver(mutations => {
+    let hasRemoved = false;
     for (const mutation of mutations) {
-      if (mutation.type === 'childList') for (const node of mutation.addedNodes) translate(node);
+      if (mutation.type === 'childList') {
+        if (mutation.removedNodes?.length) hasRemoved = true;
+        for (const node of mutation.addedNodes) translate(node);
+      }
       if (mutation.type === 'characterData') translateText(mutation.target);
       if (mutation.type === 'attributes') translateElement(mutation.target);
     }
-    // Removed conversation nodes should not remain retained throughout long sessions.
-    for (const node of texts.keys()) if (!node.isConnected) texts.delete(node);
-    for (const element of attributes.keys()) if (!element.isConnected) attributes.delete(element);
+    // Removed conversation nodes should not remain retained throughout long sessions,
+    // without scanning the entire map on every streaming token mutation.
+    const now = Date.now();
+    if (hasRemoved && (now - lastPrune >= 2000 || texts.size > 2000)) {
+      lastPrune = now;
+      for (const node of texts.keys()) if (!node.isConnected) texts.delete(node);
+      for (const element of attributes.keys()) if (!element.isConnected) attributes.delete(element);
+    }
   });
   const runtime = {
     dispose() {
@@ -177,6 +245,7 @@ function installI18n(window, document, dictionary, enabled) {
       }
       texts.clear();
       attributes.clear();
+      misses.clear();
       if (window.__easyagI18n === runtime) delete window.__easyagI18n;
     }
   };

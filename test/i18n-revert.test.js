@@ -175,6 +175,74 @@ assert.deepEqual(ag242Nodes.map(node => node.nodeValue), [
 ]);
 window.__easyagI18n.dispose();
 assert.equal(ag242Nodes[17].nodeValue, 'Worked for 50s');
+
+// AG 2.42 全页扫盲补充：相对时间、步骤计划、轮次、更改统计、预算条、插件市场与模型选择器后缀。
+const ag242SweepNodes = [
+  text('15m ago', body),
+  text('2h ago', body),
+  text('Updated 12:52', body),
+  text('Updated 5m ago', body),
+  text('Updated the config file', body),
+  text('4/4 steps', body),
+  text('4/4 steps. Show plan', body),
+  text('4/4 steps. Hide plan', body),
+  text('Plan, 2 of 4 steps done', body),
+  text('Turn 3 of 9', body),
+  text('1 file changed', body),
+  text('3 files changed', body),
+  text('49 lines added, 0 lines removed', body),
+  text('Load older messages, showing 94 of 264', body),
+  text('Conversation: 测试对话', body),
+  text('See 9 more', body),
+  text('4,570 / 20,000 tokens (22.9%)', body),
+  text('(2,836 tokens) 14.2%', body),
+  text('Select model, current: Gemini Neon High. Applies to /btw and messages sent after this turn', body),
+  text('Plugins in Featured', body),
+  text('See more in Build with Google', body),
+  text('Install Google Sheets', body),
+  text('Details for Notion', body),
+  text('More actions for Google Drive', body),
+  text('Toggle agy-fast', body),
+  text('Install Node.js, then run tests.', body),
+  text('Configure your interface layout, chat input, application behavior, and workspace defaults.', body),
+  text('15m ago', code)
+];
+nodes.push(...ag242SweepNodes);
+installI18n(window, document, dictionary, true);
+assert.deepEqual(ag242SweepNodes.map(node => node.nodeValue), [
+  '15 分钟前',
+  '2 小时前',
+  '更新于 12:52',
+  '更新于 5 分钟前',
+  'Updated the config file',
+  '4/4 步',
+  '4/4 步。显示计划',
+  '4/4 步。隐藏计划',
+  '计划，已完成 2/4 步',
+  '第 3/9 轮',
+  '已更改 1 个文件',
+  '已更改 3 个文件',
+  '新增 49 行，删除 0 行',
+  '加载更早的消息，已显示 94 条，共 264 条',
+  '对话：测试对话',
+  '查看更多（9）',
+  '4,570 / 20,000 tokens（22.9%）',
+  '（2,836 tokens）14.2%',
+  '选择模型，当前：Gemini Neon High。适用于 /btw 和此轮次之后发送的消息',
+  '「精选」中的插件',
+  '在「使用 Google 构建」中查看更多',
+  '安装 Google Sheets',
+  'Notion 详情',
+  'Google Drive 的更多操作',
+  '切换 agy-fast',
+  'Install Node.js, then run tests.',
+  '配置界面布局、聊天输入、应用行为和工作区默认设置。',
+  '15m ago'
+]);
+window.__easyagI18n.dispose();
+assert.equal(ag242SweepNodes[0].nodeValue, '15m ago');
+assert.equal(ag242SweepNodes[18].nodeValue, 'Select model, current: Gemini Neon High. Applies to /btw and messages sent after this turn');
+
 const { rendererSource, disposeSource } = require('../adapters/desktop/renderer');
 const mounts = [];
 const frameWindow = { MutationObserver: Observer, NodeFilter: { SHOW_TEXT: 4 } };

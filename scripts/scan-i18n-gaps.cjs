@@ -99,15 +99,25 @@ async function main() {
       if (opened.result.value === 'opened') {
         await new Promise(r => setTimeout(r, 800));
         await collectPage(socket, 'settings', gaps, hits, dictionary);
-        // 逐设置面板：读当前 tab 列表再逐个点过去
-        const tabs = await socket.command('Runtime.evaluate', { expression: `(() => [...document.querySelectorAll('[role="dialog"] [role="tab"]')].map(el => (el.textContent||'').trim()).filter(Boolean).slice(0, 20))()`, returnByValue: true });
-        const tabNames = tabs.result.value || [];
-        console.log('设置面板 tab:', tabNames.join(' | '));
-        for (const tab of tabNames) {
-          const clicked = await socket.command('Runtime.evaluate', { expression: CLICK_TAB(tab), returnByValue: true });
+        // 逐设置面板：优先 AG 2.42 的 settings-nav-item-*，回退 [role="tab"]
+        const tabs = await socket.command('Runtime.evaluate', {
+          expression: `(() => {
+            const nav = [...document.querySelectorAll('[role="dialog"] [data-testid^="settings-nav-item-"]')];
+            if (nav.length) return nav.map(el => ({ selector: '[role="dialog"] [data-testid="' + el.getAttribute('data-testid') + '"]', label: el.getAttribute('data-testid').replace('settings-nav-item-', '') })).slice(0, 25);
+            return [...document.querySelectorAll('[role="dialog"] [role="tab"]')].map(el => ({ label: (el.textContent || '').trim() })).filter(x => x.label).slice(0, 20);
+          })()`,
+          returnByValue: true
+        });
+        const tabItems = tabs.result.value || [];
+        console.log('设置面板 tab:', tabItems.map(t => t.label).join(' | '));
+        for (const tab of tabItems) {
+          const expr = tab.selector
+            ? `(() => { const el = document.querySelector(${JSON.stringify(tab.selector)}); if (!el) return false; el.click(); return true; })()`
+            : CLICK_TAB(tab.label);
+          const clicked = await socket.command('Runtime.evaluate', { expression: expr, returnByValue: true });
           if (clicked.result.value) {
-            await new Promise(r => setTimeout(r, 600));
-            await collectPage(socket, `settings:${tab}`, gaps, hits, dictionary);
+            await new Promise(r => setTimeout(r, 500));
+            await collectPage(socket, `settings:${tab.label}`, gaps, hits, dictionary);
           }
         }
         await socket.command('Runtime.evaluate', { expression: CLOSE_SETTINGS, returnByValue: true });
