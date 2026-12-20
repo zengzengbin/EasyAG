@@ -31,6 +31,21 @@ function matchesExecutable(executable, target, platform = process.platform) {
 
 const verifiedOwnerCache = new Set();
 
+async function runWindows(script, execute = run) {
+  const helpers = fs.readFileSync(path.join(__dirname, 'windows-process.ps1'), 'utf8');
+  const command = `$ErrorActionPreference='Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+${helpers}
+${script}`;
+  return execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], { windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+}
+
+async function stopLimitedProcess(row) {
+  if (!Number.isSafeInteger(row.pid) || row.pid <= 0 || !/^\d+$/.test(row.created)) throw new Error('无法验证进程身份');
+  const executable = row.executable.replace(/'/g, "''");
+  await runWindows(`Get-LimitedImage ${row.pid} @{ created='${row.created}'; executable='${executable}' }`);
+}
+
 async function listTargetProcesses(target, { execute = run, platform = process.platform } = {}) {
   if (platform === 'win32') {
     const literal = target.appExe.replace(/'/g, "''");
@@ -40,10 +55,32 @@ async function listTargetProcesses(target, { execute = run, platform = process.p
     const wmiFilter = /^[A-Za-z0-9._ -]+$/.test(exeName)
       ? ` -Filter "Name='${exeName}' OR Name='language_server.exe' OR Name='language_server_windows_x64.exe' OR Name='language_server_windows_arm64.exe' OR Name='language_server_windows_arm.exe'"`
       : '';
-    const cachedLiteral = [...verifiedOwnerCache].slice(-256).map(k => `'${k.replace(/'/g, "''")}'`).join(',');
-    const script = `$ErrorActionPreference='Stop'; $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $known=[System.Collections.Generic.HashSet[string]]::new([string[]]@(${cachedLiteral})); $appExe='${literal}'; $resDir='${resLiteral}'; $rows=@(Get-CimInstance Win32_Process${wmiFilter} | Where-Object { $_.ExecutablePath -eq $appExe -or ($_.ExecutablePath -like "$resDir*" -and $_.Name -match '^language_server(_windows_[a-z0-9]+)?\\.exe$') } | ForEach-Object { $created=[string]$_.CreationDate; $key="$($_.ProcessId)|$created"; if (-not $known.Contains($key)) { try { $owner=Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction Stop } catch { if (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue) { throw }; return }; if ($owner.ReturnValue -ne 0) { if (-not (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue)) { return }; throw 'Cannot verify process owner' }; if ($owner.Sid -ne $sid) { return } }; [PSCustomObject]@{pid=$_.ProcessId; executable=$_.ExecutablePath; created=$created} }); ConvertTo-Json -InputObject $rows -Compress`;
-    const { stdout } = await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
-    const verified = JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]').filter(row => row.pid !== process.pid && matchesExecutable(row.executable, target, platform));
+    const cachedLiteral = [...verifiedOwnerCache].slice(-96).map(k => `'${k.replace(/'/g, "''")}'`).join(',');
+    const script = `
+$known = [System.Collections.Generic.HashSet[string]]::new([string[]]@(${cachedLiteral}))
+$appExe = '${literal}'
+$resDir = '${resLiteral}'
+$rows = @(Get-CimInstance Win32_Process${wmiFilter} | ForEach-Object {
+    $exe = $_.ExecutablePath
+    $limited = -not $exe
+    if ($limited) {
+        if ($_.Name -ne [IO.Path]::GetFileName($appExe) -and $_.Name -notmatch '^language_server(_windows_[a-z0-9]+)?\\.exe$') { return }
+        $image = Get-LimitedImage $_.ProcessId
+        if (-not $image) { return }
+        $exe = $image.executable
+        $created = $image.created
+    } else {
+        if (-not $_.CreationDate) { return }
+        $created = [string]$_.CreationDate.ToFileTimeUtc()
+    }
+    if ($exe -ne $appExe -and -not ($exe.StartsWith($resDir, [StringComparison]::OrdinalIgnoreCase) -and $_.Name -match '^language_server(_windows_[a-z0-9]+)?\\.exe$')) { return }
+    $key = "$($_.ProcessId)|$created"
+    if (-not $known.Contains($key) -and -not (Test-CurrentOwner $_)) { return }
+    [PSCustomObject]@{pid=$_.ProcessId; executable=$exe; created=$created; limited=$limited}
+})
+ConvertTo-Json -InputObject $rows -Compress`;
+    const { stdout } = await runWindows(script, execute);
+    const verified = JSON.parse(stdout.trim().replace(/^\uFEFF/, '') || '[]').filter(row => row.pid !== process.pid && row.created && matchesExecutable(row.executable, target, platform));
     if (verifiedOwnerCache.size > 512) verifiedOwnerCache.clear();
     for (const row of verified) {
       if (row.pid && row.created) verifiedOwnerCache.add(`${row.pid}|${row.created}`);
@@ -59,7 +96,7 @@ async function listTargetProcesses(target, { execute = run, platform = process.p
   });
 }
 
-async function stopTarget(target, { list = listTargetProcesses, kill = process.kill, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), timeoutMs = 4000, cancelled = () => false } = {}) {
+async function stopTarget(target, { list = listTargetProcesses, kill = process.kill, stopLimited = stopLimitedProcess, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), timeoutMs = 4000, cancelled = () => false } = {}) {
   // Only signal processes whose executable, owner and creation time were verified.
   const initial = await list(target);
   if (!initial.length) return { ok: true, initialPids: [], remainingPids: [] };
@@ -76,9 +113,14 @@ async function stopTarget(target, { list = listTargetProcesses, kill = process.k
     const current = await list(target);
     for (const row of orderRows(rows)) {
       if (cancelled()) throw new Error('清理已取消');
-      if (!current.some(now => now.pid === row.pid && now.created === row.created)) continue;
+      const verified = current.find(now => now.pid === row.pid && now.created === row.created);
+      if (!verified) continue;
       if (signal === 'SIGTERM') signalledTerm.add(`${row.pid}:${row.created}`);
       seenPids.add(row.pid);
+      if (verified.limited) {
+        await stopLimited(verified);
+        continue;
+      }
       try { kill(row.pid, signal); } catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   };

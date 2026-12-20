@@ -29,6 +29,37 @@ test('Windows discovery requests owner and creation-time verification and reject
   assert.deepEqual(rows.map(row => row.pid), [123]);
 });
 
+test('Windows recovery verifies missing CIM paths and rejects unverified entries', async () => {
+  const target = { appExe: 'C:\\AG\\Antigravity.exe' };
+  const limited = { pid: 234, created: '134422146273345628', executable: target.appExe, limited: true };
+  const rows = await listTargetProcesses(target, { platform: 'win32', execute: async (file, args) => {
+    const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    assert.match(script, /Get-LimitedImage \$_\.ProcessId/);
+    assert.match(script, /QueryFullProcessImageName/);
+    assert.match(script, /Test-CurrentOwner \$_/);
+    return { stdout: JSON.stringify([limited, { ...limited, pid: 235, created: null },
+      { ...limited, pid: 236, executable: '' }, { ...limited, pid: 237, executable: 'D:\\AG\\Antigravity.exe' }]) };
+  } });
+  assert.deepEqual(rows, [limited]);
+});
+
+test('limited-access cleanup requires a fresh identity match and a verified stop', async () => {
+  const row = { pid: 234, created: '134422146273345628', executable: 'C:\\AG\\Antigravity.exe', limited: true };
+  for (const current of [row, { ...row, created: '134422146273345629' }]) {
+    const snapshots = [[row], [current], []];
+    const calls = [];
+    const result = await stopTarget({ appExe: row.executable }, {
+      list: async () => snapshots.shift(), kill: () => assert.fail('unexpected PID-only kill'),
+      stopLimited: async verified => calls.push(verified)
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(calls, current === row ? [row] : []);
+  }
+  await assert.rejects(stopTarget({ appExe: row.executable }, {
+    list: async () => [row], stopLimited: async () => { throw new Error('Cannot verify process owner'); }
+  }), /Cannot verify process owner/);
+});
+
 test('cleanup verifies termination, reports survivors and avoids reused PIDs', async () => {
   const row = { pid: 123, created: 'first' };
   const signals = [];
